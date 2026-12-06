@@ -9,6 +9,8 @@ inputs/
 secrets/
 *.sqlite
 *.sqlite-*
+*.sqlite.parcial
+*.sqlite.lock
 *.sqlite3
 *.sqlite3-*
 *.db
