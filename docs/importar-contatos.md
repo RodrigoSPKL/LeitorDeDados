@@ -90,6 +90,24 @@ Para retomar, execute o mesmo comando, sem modificar os CSVs nem apagar os arqui
 
 Não apague `-journal`, `-wal` ou `-shm` de bancos em andamento. O modo de diário e a sincronização permanecem ativos. O desempenho real precisa ser medido no HD do servidor; os testes pequenos não representam estes CSVs de aproximadamente 126,5 GB.
 
+### Falha SQLite durante a deduplicação
+
+A mensagem identifica o código SQLite primário ou estendido, por exemplo `SQLITE_FULL`, `SQLITE_IOERR_READ` ou `SQLITE_NOMEM`, sem reproduzir SQL, conteúdo dos registros ou texto arbitrário de exceções. Nas operações longas, o evento `sqlite_error` informa também a operação e a tabela/índice conhecidos. Se uma tentativa de rollback, restauração ou fechamento falhar durante o tratamento de outro erro, o erro inicial é preservado. Falhas de limpeza que ocorram após uma operação bem-sucedida continuam sendo reportadas.
+
+`SQLITE_FULL` pode indicar falta de espaço ou um limite de tamanho; `SQLITE_IOERR` identifica falhas de entrada/saída; `SQLITE_NOMEM` indica falha de alocação. Esses códigos ajudam a distinguir as causas, mas não substituem a conferência do espaço, montagem e mensagens do kernel. Espaço livre depois da falha não informa necessariamente quanto havia durante a ordenação: temporários podem ser removidos ao encerrar a operação.
+
+Antes de repetir uma operação longa, guarde a última mensagem com o código e consulte:
+
+```bash
+PASTA="/run/media/rodrigo/12TB/Cellphone/BASE DADOS TELEFONE E ENDEREÇO 15.03"
+df -h "$PASTA" /tmp
+free -h
+sudo journalctl -k --since "2 hours ago" --no-pager --case-sensitive=no \
+  -g 'i/o error|buffer i/o|reset.*usb|exfat.*error|medium error|device offline|out of memory|oom-kill'
+```
+
+Mantenha as mesmas fontes, destino e opções de codificação na retomada. O estado `loaded` é confirmado no banco de trabalho antes de começar a deduplicação: se esse checkpoint continuar íntegro, a nova execução pula a leitura dos CSVs e a conferência inicial já concluída. A cópia agrupada de uma tabela que falhou antes do commit precisa ser refeita. Preserve o estágio, o parcial e os journals; eles fazem parte da retomada e recuperação.
+
 A verificação padrão não compara cada chave de índice com sua linha da tabela. Para acrescentar essa comparação, informe `--full-integrity-check`; pode ser muito mais demorado no HD. Segundo a [documentação do SQLite](https://sqlite.org/pragma.html#pragma_quick_check), `quick_check` tem custo O(N), enquanto `integrity_check` tem custo O(N log N) e verifica também unicidade e correspondência entre índices e tabelas. A criação dos índices únicos já rejeita colisões de hash durante a construção; as duas verificações têm escopos diferentes.
 
 ## Consultar o arquivo concluído

@@ -20,6 +20,7 @@ import sys
 from time import monotonic
 
 from .contacts_reader import ContactReadError, ContactReader
+from .sqlite_errors import sqlite_error_details
 from .uf_subset import _lock
 
 
@@ -64,6 +65,31 @@ def _record_hash(columns, values):
 def _event(progress, stage, **values):
     if progress is not None:
         progress({"stage": stage, **values})
+
+
+def _cleanup(action, original=None):
+    """Cleanup failures must not replace an exception already in flight."""
+    try:
+        action()
+    except BaseException as error:
+        if original is None:
+            raise
+        if isinstance(error, sqlite3.Error):
+            try:
+                original.add_note("Falha adicional de limpeza SQLite: " + _json(sqlite_error_details(error)))
+            except BaseException:
+                pass  # Even diagnostic formatting must preserve the first error.
+
+
+def _cleanup_all(actions, original=None):
+    first = original
+    for action in actions:
+        try:
+            _cleanup(action, first)
+        except BaseException as error:
+            first = error
+    if original is None and first is not None:
+        raise first
 
 
 def _signature(path):
@@ -189,8 +215,8 @@ def _transaction(connection):
     try:
         yield
         connection.commit()
-    except BaseException:
-        connection.rollback()
+    except BaseException as error:
+        _cleanup(connection.rollback, error)
         raise
 
 
@@ -213,14 +239,25 @@ def _sql_progress(connection, progress, stage, **values):
         return 0
 
     connection.set_progress_handler(heartbeat, 10000)
+    failure = None
     try:
         yield
-    except sqlite3.Error:
+    except sqlite3.Error as error:
+        failure = error
+        try:
+            context = {key: values[key] for key in ("table", "index", "source_rows") if key in values}
+            _event(progress, "sqlite_error", operation=stage, **context, **sqlite_error_details(error))
+        except BaseException:
+            pass
         if callback_error:
-            raise callback_error[0]
+            failure = callback_error[0]
+            raise failure
+        raise
+    except BaseException as error:
+        failure = error
         raise
     finally:
-        connection.set_progress_handler(None, 0)
+        _cleanup(lambda: connection.set_progress_handler(None, 0), failure)
 
 
 def _identify(path):
@@ -234,10 +271,12 @@ def _identify(path):
 @contextmanager
 def _temporary_directory(path):
     connection = sqlite3.connect(":memory:")
-    previous = connection.execute("PRAGMA temp_store_directory").fetchone()
-    previous = previous[0] if previous else ""
+    previous = ""
     changed = False
+    failure = None
     try:
+        selected = connection.execute("PRAGMA temp_store_directory").fetchone()
+        previous = selected[0] if selected else ""
         directory = str(path).replace("'", "''")
         connection.execute(f"PRAGMA temp_store_directory='{directory}'")
         changed = True
@@ -245,13 +284,16 @@ def _temporary_directory(path):
         if not selected or Path(selected[0]).resolve() != path:
             raise ContactImportError("SQLite nao confirmou a pasta temporaria no disco de destino.")
         yield
+    except BaseException as error:
+        failure = error
+        raise
     finally:
-        try:
-            if changed:
-                directory = previous.replace("'", "''")
-                connection.execute(f"PRAGMA temp_store_directory='{directory}'")
-        finally:
-            connection.close()
+        actions = []
+        if changed:
+            directory = previous.replace("'", "''")
+            actions.append(lambda: connection.execute(f"PRAGMA temp_store_directory='{directory}'"))
+        actions.append(connection.close)
+        _cleanup_all(actions, failure)
 
 
 @contextmanager
@@ -280,8 +322,8 @@ def _open_completed(path, request):
                 or meta.get("request") != request or meta.get("estado") != "verified"):
             raise ContactImportError("O banco existente pertence a outra origem/configuracao ou nao esta verificado.")
         return connection
-    except BaseException:
-        connection.close()
+    except BaseException as error:
+        _cleanup(connection.close, error)
         raise
 
 
@@ -328,8 +370,8 @@ def _open_database(path, kind, request, temp_dir, cache_mib):
             if meta.get("formato") != "1" or meta.get("kind") != kind or meta.get("request") != request:
                 raise ContactImportError("A origem, esquema ou configuracao difere da execucao anterior; escolha outro destino.")
         return connection
-    except BaseException:
-        connection.close()
+    except BaseException as error:
+        _cleanup(connection.close, error)
         raise
 
 
@@ -561,6 +603,7 @@ def import_contacts(input_dir, output, *, encoding="auto", source_encodings=None
         _real_path(path)
     stage = final = None
     with _workspace_lock(output, workspace, temp_dir):
+        failure = None
         try:
             if output.exists() or output.is_symlink():
                 if partial.exists() or partial.is_symlink():
@@ -622,8 +665,8 @@ def import_contacts(input_dir, output, *, encoding="auto", source_encodings=None
             _sync_directory(output.parent)
             _event(progress, "complete", **result)
             return result
+        except BaseException as error:
+            failure = error
+            raise
         finally:
-            if stage is not None:
-                stage.close()
-            if final is not None:
-                final.close()
+            _cleanup_all([connection.close for connection in (stage, final) if connection is not None], failure)

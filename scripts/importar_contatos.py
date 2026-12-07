@@ -10,6 +10,7 @@ from time import monotonic
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from leitor_dados.contacts_import import import_contacts
+from leitor_dados.sqlite_errors import sqlite_error_details
 
 
 class _ConsoleProgress:
@@ -75,8 +76,21 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("Interrompido. CSVs e lotes confirmados preservados; execute o mesmo comando para retomar.", file=sys.stderr)
         return 130
-    except sqlite3.Error:
-        print("Erro SQLite. Fontes e trabalho parcial preservados; confira espaço livre e o disco. Não apague arquivos journal/WAL.", file=sys.stderr)
+    except sqlite3.Error as error:
+        details = sqlite_error_details(error)
+        code = details["sqlite_errorcode"]
+        code = str(code) if code is not None else "desconhecido"
+        hints = {
+            "SQLITE_FULL": "Sem espaço ou limite de tamanho atingido no banco ou nos temporários.",
+            "SQLITE_IOERR": "Falha de entrada/saída; confira o disco, a montagem e os registros do sistema.",
+            "SQLITE_NOMEM": "Falha de alocação de memória.",
+            "SQLITE_READONLY": "Uma operação exigiu gravação em destino somente leitura.",
+            "SQLITE_CORRUPT": "SQLite detectou inconsistência no banco.",
+            "SQLITE_CANTOPEN": "SQLite não conseguiu abrir um arquivo necessário.",
+        }
+        hint = hints.get(details["sqlite_primaryname"], "Confira o código do erro e a etapa informada no log.")
+        print(f"Erro SQLite [{details['sqlite_errorname']}; código {code}]. {hint} "
+              "Fontes e trabalho parcial preservados. Não apague arquivos journal/WAL.", file=sys.stderr)
         return 1
     except (OSError, ValueError, LookupError) as error:
         print(f"Erro: {error}", file=sys.stderr)
