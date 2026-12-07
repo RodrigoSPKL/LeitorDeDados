@@ -115,8 +115,8 @@ def prefetch(pid, database, seconds=60, window_mib=16, progress=None):
     if type(pid) is not int or pid <= 0:
         raise PrefetchError("PID precisa ser um inteiro positivo.")
     if (type(seconds) not in (int, float) or not math.isfinite(seconds)
-            or not 0 < seconds <= 600):
-        raise PrefetchError("seconds precisa ser maior que zero e no maximo 600.")
+            or not 0 < seconds <= 3600):
+        raise PrefetchError("seconds precisa ser maior que zero e no maximo 3600.")
     if type(window_mib) is not int or not 4 <= window_mib <= 64:
         raise PrefetchError("window-mib precisa estar entre 4 e 64.")
     if progress is not None and not callable(progress):
@@ -230,7 +230,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pid", required=True, type=int)
     parser.add_argument("--database", required=True, type=Path)
-    parser.add_argument("--seconds", type=float, default=60)
+    parser.add_argument("--seconds", type=float, default=60,
+                        help="Duracao maxima em segundos (ate 3600); padrao: teste de 60 segundos.")
     parser.add_argument("--window-mib", type=int, default=16)
     args = parser.parse_args(argv)
     try:

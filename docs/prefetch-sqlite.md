@@ -40,4 +40,8 @@ iostat -y -dxmz 2 3
 
 Envie a saída completa do auxiliar antes de prolongar o teste. Não há ganho de desempenho garantido: a fragmentação do arquivo, o percurso das páginas, o cache e a carga do HD podem reduzir ou eliminar o benefício. O teste não fornece um percentual confiável de conclusão do `checking_stage`, que engloba mais de uma operação.
 
+Se o teste demonstrar ganho pelo contador do importador, é possível repetir o comando com `--seconds 3600`, por até uma hora. O padrão permanece em 60 segundos. As janelas e o uso de buffers continuam limitados; uma duração maior não aumenta o tamanho da região antecipada por ciclo. O auxiliar pode terminar antes do prazo ao detectar mudança de direção, alteração do arquivo ou término do processo. Continue acompanhando o terminal original para ver a etapa da importação.
+
+No primeiro teste no HD do usuário, o importador passou de aproximadamente 1 MiB/s para 80,452 MiB/s durante 60 segundos, lendo 5.062.070.272 bytes. O auxiliar leu 5.075.107.840 bytes e confirmou a direção decrescente. Isso demonstra ganho naquele intervalo, não garante a mesma taxa nas etapas seguintes nem fornece uma previsão de término.
+
 O auxiliar confere a identidade do processo e do arquivo para evitar seguir um PID ou descritor reutilizado. Interrompe o trabalho quando detecta alteração no banco, término do processo ou mudança sustentada para leituras em ordem crescente. Se não conseguir observar chamadas compatíveis, não força uma varredura completa do arquivo. Nenhum conteúdo dos registros é exibido.
