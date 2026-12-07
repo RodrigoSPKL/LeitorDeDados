@@ -15,6 +15,7 @@ import stat
 
 from .catalog import MAX_ROW_BYTES, _CSV_LOCK
 from .consolidate import ConsolidationError, _regular, _signature
+from . import mixed_encoding as _mixed_encoding  # Register the explicit mixed codec.
 from .source_encoding import detect
 
 

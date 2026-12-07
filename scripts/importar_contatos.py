@@ -56,13 +56,19 @@ def main(argv=None):
     parser.add_argument("--folder", required=True, help="Pasta extraída que contém diretamente os dois CSVs com cabeçalho.")
     parser.add_argument("--output", required=True, help="Novo arquivo SQLite fora da pasta extraída. As fontes são sempre preservadas.")
     parser.add_argument("--encoding", default="auto", help="auto valida UTF-8/BOM e CP1252; também aceita uma codificação explícita. Padrão: auto.")
+    parser.add_argument("--telefones-encoding", help="Codificação somente de telefones; aceita uma fonte ainda vazia ou o mesmo decoder já salvo.")
+    parser.add_argument("--enderecos-encoding", help="Codificação somente de endereços, por exemplo utf-8-cp1252 para recuperação de texto misto. Preserva a configuração global e as fontes já carregadas.")
     parser.add_argument("--batch-size", type=int, default=100000, help="Limite de linhas por lote; há também um limite de memória por lote.")
     parser.add_argument("--cache-mib", type=int, default=512, help="Cache SQLite em MiB por conexão. Padrão: 512.")
     parser.add_argument("--full-integrity-check", action="store_true", help="Acrescentar integrity_check completo, potencialmente muito lento no HD. O padrão usa quick_check, hashes, contagens e conferência dos índices.")
     args = parser.parse_args(argv)
+    source_encodings = {table: value for table, value in
+                        (("telefones", args.telefones_encoding), ("enderecos", args.enderecos_encoding))
+                        if value is not None}
     try:
         with _ConsoleProgress() as progress:
             import_contacts(args.folder, args.output, encoding=args.encoding,
+                            source_encodings=source_encodings,
                             batch_size=args.batch_size, cache_mib=args.cache_mib,
                             full_check=args.full_integrity_check,
                             progress=progress)

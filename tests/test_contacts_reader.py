@@ -1,3 +1,4 @@
+import codecs
 import csv
 import io
 from pathlib import Path
@@ -152,6 +153,102 @@ class ContactReaderTests(unittest.TestCase):
         self.assertIn("5", message)
         self.assertNotIn("PRIVATE_ERROR_MESSAGE", message)
         self.assertNotIn("PRIVATE_ERROR_FILENAME", message)
+
+    def test_mixed_codec_preserves_valid_utf8_and_encodes_as_utf8(self):
+        value = "Á São João – ação € 😀\ufeff"
+        payload = value.encode("utf-8")
+        self.assertEqual(codecs.lookup("utf_8_cp1252").name, "utf-8-cp1252")
+        self.assertEqual(payload.decode("utf-8-cp1252"), value)
+        self.assertEqual(value.encode("utf-8-cp1252"), payload)
+
+    def test_mixed_codec_recovers_only_invalid_utf8_as_cp1252(self):
+        payload = b"legado=\xc3OZI; caf\xe9; " + "UTF8=Á; preço=€".encode("utf-8")
+        self.assertEqual(payload.decode("utf-8-cp1252"), "legado=ÃOZI; café; UTF8=Á; preço=€")
+        self.assertEqual(b"\x93texto\x94 \x80".decode("utf-8-cp1252"), "“texto” €")
+        self.assertEqual(b"fim\xc3".decode("utf-8-cp1252"), "fimÃ")
+
+    def test_mixed_incremental_decoder_is_independent_of_chunk_boundaries(self):
+        payload = "Á😀".encode("utf-8") + b"\xc3OZI caf\xe9 final\xe2\x82"
+        expected = "Á😀ÃOZI café finalâ‚"
+        for size in (1, 2, 3, 7, len(payload)):
+            with self.subTest(chunk_size=size):
+                decoder = codecs.getincrementaldecoder("utf-8-cp1252")()
+                pieces = [decoder.decode(payload[start:start + size], final=False)
+                          for start in range(0, len(payload), size)]
+                pieces.append(decoder.decode(b"", final=True))
+                self.assertEqual("".join(pieces), expected)
+
+    def test_mixed_decoder_state_can_be_restored_and_reset(self):
+        decoder = codecs.getincrementaldecoder("utf-8-cp1252")()
+        self.assertEqual(decoder.decode(b"a\xc3", final=False), "a")
+        state = decoder.getstate()
+        restored = codecs.getincrementaldecoder("utf-8-cp1252")()
+        restored.setstate(state)
+        self.assertEqual(restored.decode(b"\x81\xc3O", final=True), "ÁÃO")
+        restored.reset()
+        self.assertEqual(restored.decode(b"\xc3", final=True), "Ã")
+
+    def test_mixed_codec_refuses_undefined_cp1252_bytes_and_lossy_error_policies(self):
+        for byte in (0x81, 0x8D, 0x8F, 0x90, 0x9D):
+            with self.subTest(undefined_byte=byte):
+                with self.assertRaises(UnicodeDecodeError):
+                    bytes([byte]).decode("utf-8-cp1252")
+        for errors in ("ignore", "replace", "surrogateescape", "backslashreplace"):
+            with self.subTest(errors=errors):
+                with self.assertRaises(ValueError):
+                    b"\x81".decode("utf-8-cp1252", errors=errors)
+                with self.assertRaises(ValueError):
+                    codecs.getincrementaldecoder("utf-8-cp1252")(errors=errors)
+                with self.assertRaises(ValueError):
+                    "texto".encode("utf-8-cp1252", errors=errors)
+        decoder = codecs.getincrementaldecoder("utf-8-cp1252")()
+        decoder.errors = "ignore"
+        with self.assertRaises(ValueError):
+            decoder.decode(b"\x81", final=True)
+
+    def test_mixed_reader_multiline_and_cookie_resume_preserve_text_and_source(self):
+        self.path.write_bytes(
+            b'documento|telefone|observacao\r\n'
+            b'00000000000|01|"legado \xc3OZI|caf\xe9\r\nsegunda linha"\r\n'
+            b'00000000001|02|' + "UTF8 Á ação".encode("utf-8") + b'\r\n'
+            b'00000000002|03|fim\xe9'
+        )
+        before = self.path.read_bytes()
+        with ContactReader(self.path, self.columns, encoding="utf-8-cp1252") as reader:
+            first, cookie = next(reader)
+            encoding = reader.encoding
+            self.assertEqual(first, ["00000000000", "01", "legado ÃOZI|café\r\nsegunda linha"])
+            expected_rest = [["00000000001", "02", "UTF8 Á ação"], ["00000000002", "03", "fimé"]]
+            self.assertEqual([values for values, _ in reader], expected_rest)
+        with ContactReader(self.path, self.columns, encoding=encoding, resume_cookie=cookie) as reader:
+            self.assertEqual([values for values, _ in reader], expected_rest)
+            reader.assert_unchanged()
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_mixed_reader_preserves_utf8_across_textio_buffer_boundary(self):
+        header = b"documento|telefone|observacao\n"
+        prefix = b"00000000000|01|"
+        padding = b"a" * (8191 - len(header) - len(prefix))
+        self.path.write_bytes(header + prefix + padding + b"\xc3\x81\xc3O\n00000000001|02|caf\xe9\n")
+        with ContactReader(self.path, self.columns, encoding="utf-8-cp1252") as reader:
+            values, cookie = next(reader)
+            self.assertEqual(values[2], padding.decode("ascii") + "ÁÃO")
+        with ContactReader(self.path, self.columns, encoding="utf-8-cp1252", resume_cookie=cookie) as reader:
+            self.assertEqual([values for values, _ in reader], [["00000000001", "02", "café"]])
+
+    def test_mixed_reader_is_opt_in_and_still_refuses_undefined_bytes_safely(self):
+        self.path.write_bytes(b"documento|telefone|observacao\n00000000000|01|\xc3O \xc3\x81\n")
+        with self.assertRaises(ContactReadError):
+            with ContactReader(self.path, self.columns) as reader:
+                list(reader)
+        self.path.write_bytes(b"documento|telefone|observacao\nPRIVATE_ROW_VALUE|01|\x81\n")
+        before = self.path.read_bytes()
+        with self.assertRaises(ContactReadError) as caught:
+            with ContactReader(self.path, self.columns, encoding="utf-8-cp1252") as reader:
+                list(reader)
+        self.assertNotIn("PRIVATE_ROW_VALUE", str(caught.exception))
+        self.assertIn("utf-8-cp1252", str(caught.exception))
+        self.assertEqual(self.path.read_bytes(), before)
 
 
 if __name__ == "__main__":

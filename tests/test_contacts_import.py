@@ -320,6 +320,288 @@ os._exit(9)
         self.assertEqual(self.fingerprints(), sources_before)
         self.assertFalse(self.output.exists())
 
+    def write_latin1_addresses(self):
+        first = self.address.copy()
+        first[5] = "BAIRRO\x81"
+        second = self.address.copy()
+        second[6] = "OUTRA RUA FICTICIA"
+        buffer = io.StringIO(newline="")
+        writer = csv.writer(buffer, delimiter="|", lineterminator="\n")
+        writer.writerow(HEADERS["enderecos"])
+        writer.writerows([first, second])
+        (self.inputs / "ENDS-Export.csv").write_bytes(buffer.getvalue().encode("latin-1"))
+
+    def stage_state(self):
+        stage = Path(str(self.output) + ".work") / "stage.sqlite"
+        with closing(sqlite3.connect(stage)) as connection:
+            metadata = connection.execute("SELECT tabela,encoding,cookie,linhas,completo FROM _contatos_fontes ORDER BY tabela").fetchall()
+            rows = {table: connection.execute("SELECT * FROM " + table + " ORDER BY rowid").fetchall() for table in HEADERS}
+            return metadata, rows
+
+    def fail_address_auto(self):
+        self.write_latin1_addresses()
+        with self.assertRaisesRegex(ContactImportError, "cp1252"):
+            import_contacts(self.inputs, self.output, batch_size=1, cache_mib=16)
+
+    def test_per_file_override_recovers_addresses_and_preserves_completed_phone_hashes(self):
+        self.fail_address_auto()
+        before = self.stage_state()
+        originals = self.fingerprints()
+        original_reader = importer.ContactReader
+
+        def address_only(path, *args, **kwargs):
+            self.assertEqual(Path(path).name, "ENDS-Export.csv")
+            return original_reader(path, *args, **kwargs)
+
+        with patch.object(importer, "ContactReader", side_effect=address_only):
+            result = import_contacts(self.inputs, self.output, source_encodings={"enderecos": "latin-1"}, cache_mib=16)
+        self.assertEqual(result["tables"]["enderecos"]["rows"], 2)
+        self.assertEqual(self.query("SELECT bairro FROM enderecos WHERE bairro<>''"), [("BAIRRO\x81",)])
+        self.assertNotIn("\ufffd", "".join(row[0] for row in self.query("SELECT bairro FROM enderecos")))
+        self.assertEqual(self.stage_state()[1]["telefones"], before[1]["telefones"])
+        self.assertEqual(self.fingerprints(), originals)
+
+    def test_override_persists_and_omission_resumes_with_same_decoder(self):
+        self.fail_address_auto()
+
+        def interrupt(event):
+            if event["stage"] == "rows_loaded" and event["table"] == "enderecos" and not event["complete"]:
+                raise RuntimeError("enderecos interrompidos")
+
+        with self.assertRaises(RuntimeError):
+            import_contacts(self.inputs, self.output, source_encodings={"enderecos": "latin-1"},
+                            batch_size=1, cache_mib=16, progress=interrupt)
+        before = self.stage_state()
+        metadata = {row[0]: row[1:] for row in before[0]}
+        self.assertEqual(metadata["enderecos"][0], "iso8859-1")
+        self.assertEqual(metadata["enderecos"][2:], (1, 0))
+        original_reader = importer.ContactReader
+
+        def saved_decoder_only(path, *args, **kwargs):
+            self.assertEqual(Path(path).name, "ENDS-Export.csv")
+            self.assertEqual(kwargs["encoding"], "iso8859-1")
+            return original_reader(path, *args, **kwargs)
+
+        with patch.object(importer, "ContactReader", side_effect=saved_decoder_only):
+            result = import_contacts(self.inputs, self.output, batch_size=1, cache_mib=16)
+        self.assertEqual(result["tables"]["enderecos"]["source_rows"], 2)
+        self.assertEqual(self.query("SELECT bairro FROM enderecos WHERE bairro<>''"), [("BAIRRO\x81",)])
+        self.assertEqual(self.stage_state()[1]["telefones"], before[1]["telefones"])
+
+    def test_override_persists_even_when_interrupted_before_opening_source(self):
+        self.fail_address_auto()
+
+        def interrupt(event):
+            if event["stage"] == "opening_source" and event["table"] == "enderecos":
+                raise RuntimeError("parada antes de abrir enderecos")
+
+        with self.assertRaises(RuntimeError):
+            import_contacts(self.inputs, self.output, source_encodings={"enderecos": "latin1"},
+                            cache_mib=16, progress=interrupt)
+        metadata = {row[0]: row[1:] for row in self.stage_state()[0]}
+        self.assertEqual(metadata["enderecos"][2:], (0, 0))
+        original_reader = importer.ContactReader
+
+        def saved_decoder_only(path, *args, **kwargs):
+            self.assertEqual(Path(path).name, "ENDS-Export.csv")
+            self.assertEqual(kwargs["encoding"], "iso8859-1")
+            return original_reader(path, *args, **kwargs)
+
+        with patch.object(importer, "ContactReader", side_effect=saved_decoder_only):
+            result = import_contacts(self.inputs, self.output, cache_mib=16)
+        self.assertEqual(result["tables"]["enderecos"]["source_rows"], 2)
+
+    def test_completed_phone_decoder_change_is_refused_without_data_changes(self):
+        self.fail_address_auto()
+        before = self.stage_state()
+        originals = self.fingerprints()
+        with self.assertRaises(ContactImportError):
+            import_contacts(self.inputs, self.output, source_encodings={"telefones": "latin-1"}, cache_mib=16)
+        self.assertEqual(self.stage_state(), before)
+        self.assertEqual(self.fingerprints(), originals)
+
+    def test_partially_committed_address_decoder_change_is_refused(self):
+        self.fail_address_auto()
+
+        def interrupt(event):
+            if event["stage"] == "rows_loaded" and event["table"] == "enderecos":
+                raise RuntimeError("enderecos interrompidos")
+
+        with self.assertRaises(RuntimeError):
+            import_contacts(self.inputs, self.output, source_encodings={"enderecos": "latin-1"},
+                            batch_size=1, cache_mib=16, progress=interrupt)
+        before = self.stage_state()
+        with self.assertRaises(ContactImportError):
+            import_contacts(self.inputs, self.output, source_encodings={"enderecos": "utf-8"}, cache_mib=16)
+        self.assertEqual(self.stage_state(), before)
+
+    def test_redundant_canonical_encoding_alias_is_allowed(self):
+        self.fail_address_auto()
+        result = import_contacts(self.inputs, self.output,
+                                 source_encodings={"telefones": "UTF_8_SIG", "enderecos": "latin1"}, cache_mib=16)
+        self.assertEqual(result["tables"]["telefones"]["source_rows"], 1)
+        before = self.output.read_bytes()
+        again = import_contacts(self.inputs, self.output,
+                                source_encodings={"telefones": "utf-8-sig", "enderecos": "iso8859_1"}, cache_mib=16)
+        self.assertEqual(again, result)
+        self.assertEqual(self.output.read_bytes(), before)
+
+    def test_invalid_per_file_encoding_options_are_refused(self):
+        for options in ([], "latin1", {"unknown_table": "latin1"}, {"enderecos": ""},
+                        {"enderecos": None}, {"enderecos": "codec-that-does-not-exist"}):
+            with self.subTest(options=options):
+                with self.assertRaises(ContactImportError):
+                    import_contacts(self.inputs, self.output, source_encodings=options, cache_mib=16)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(Path(str(self.output) + ".work").exists())
+
+    def test_decoder_change_after_partial_table_build_is_refused(self):
+        self.write_sources(addresses=[])
+
+        def interrupt(event):
+            if event["stage"] == "table_built":
+                raise RuntimeError("tabela fisica pronta")
+
+        with self.assertRaises(RuntimeError):
+            import_contacts(self.inputs, self.output, cache_mib=16, progress=interrupt)
+        before = self.stage_state()
+        partial = Path(str(self.output) + ".parcial")
+        partial_before = partial.read_bytes()
+        with self.assertRaises(ContactImportError):
+            import_contacts(self.inputs, self.output, source_encodings={"enderecos": "latin-1"}, cache_mib=16)
+        self.assertEqual(self.stage_state(), before)
+        self.assertEqual(partial.read_bytes(), partial_before)
+        self.assertFalse(self.output.exists())
+
+    def test_zero_row_decoder_switch_discards_old_cookie(self):
+        self.fail_address_auto()
+        stage = Path(str(self.output) + ".work") / "stage.sqlite"
+        stale_cookie = str((self.inputs / "ENDS-Export.csv").stat().st_size)
+        with closing(sqlite3.connect(stage)) as connection:
+            connection.execute("UPDATE _contatos_fontes SET encoding='utf-8',cookie=? WHERE tabela='enderecos'", (stale_cookie,))
+            connection.commit()
+        result = import_contacts(self.inputs, self.output, source_encodings={"enderecos": "latin1"}, cache_mib=16)
+        self.assertEqual(result["tables"]["enderecos"]["source_rows"], 2)
+        self.assertEqual(self.query("SELECT bairro FROM enderecos WHERE bairro<>''"), [("BAIRRO\x81",)])
+
+    def test_decoder_switch_checks_actual_rows_even_if_ledger_says_zero(self):
+        self.fail_address_auto()
+
+        def interrupt(event):
+            if event["stage"] == "rows_loaded" and event["table"] == "enderecos":
+                raise RuntimeError("enderecos interrompidos")
+
+        with self.assertRaises(RuntimeError):
+            import_contacts(self.inputs, self.output, source_encodings={"enderecos": "latin1"},
+                            batch_size=1, cache_mib=16, progress=interrupt)
+        stage = Path(str(self.output) + ".work") / "stage.sqlite"
+        with closing(sqlite3.connect(stage)) as connection:
+            connection.execute("UPDATE _contatos_fontes SET linhas=0 WHERE tabela='enderecos'")
+            connection.commit()
+        before = self.stage_state()
+        self.assertEqual(len(before[1]["enderecos"]), 1)
+        with self.assertRaises(ContactImportError):
+            import_contacts(self.inputs, self.output, source_encodings={"enderecos": "cp1252"}, cache_mib=16)
+        self.assertEqual(self.stage_state(), before)
+
+    def write_mixed_addresses(self):
+        legacy = self.address.copy()
+        legacy[6] = 'RUA "FICTICIA"\nLEGACY_NAME'
+        utf8 = self.address.copy()
+        utf8[6] = "RUA ÁGUAS FICTICIAS"
+        buffer = io.StringIO(newline="")
+        writer = csv.writer(buffer, delimiter="|", lineterminator="\n")
+        writer.writerow(HEADERS["enderecos"])
+        writer.writerows([legacy, utf8])
+        raw = buffer.getvalue().encode("utf-8").replace(b"LEGACY_NAME", b"\xc3OZI FICTICIO")
+        (self.inputs / "ENDS-Export.csv").write_bytes(raw)
+        legacy[6] = legacy[6].replace("LEGACY_NAME", "ÃOZI FICTICIO")
+        return [legacy, utf8]
+
+    def test_mixed_override_preserves_valid_utf8_and_only_decodes_invalid_bytes_as_cp1252(self):
+        expected = self.write_mixed_addresses()
+        originals = self.fingerprints()
+        with self.assertRaisesRegex(ContactImportError, "cp1252"):
+            import_contacts(self.inputs, self.output, cache_mib=16)
+        phones_before = self.stage_state()[1]["telefones"]
+        original_reader = importer.ContactReader
+
+        def address_only(path, *args, **kwargs):
+            self.assertEqual(Path(path).name, "ENDS-Export.csv")
+            return original_reader(path, *args, **kwargs)
+
+        with patch.object(importer, "ContactReader", side_effect=address_only):
+            result = import_contacts(self.inputs, self.output,
+                                     source_encodings={"enderecos": "utf-8-cp1252"}, cache_mib=16)
+        self.assertEqual(result["tables"]["enderecos"]["rows"], 2)
+        selected = ",".join(HEADERS["enderecos"])
+        self.assertEqual(set(self.query("SELECT " + selected + " FROM enderecos")), {tuple(row) for row in expected})
+        expected_hashes = {hashlib.sha256(json.dumps(dict(zip(HEADERS["enderecos"], row)), ensure_ascii=False,
+                                                    sort_keys=True, separators=(",", ":")).encode("utf-8")).digest()
+                           for row in expected}
+        self.assertEqual({row[0] for row in self.query("SELECT hash FROM enderecos")}, expected_hashes)
+        self.assertEqual(self.stage_state()[1]["telefones"], phones_before)
+        self.assertEqual(self.fingerprints(), originals)
+
+    def test_mixed_override_checkpoint_resumes_quoted_multiline_record_with_saved_decoder(self):
+        expected = self.write_mixed_addresses()
+        with self.assertRaises(ContactImportError):
+            import_contacts(self.inputs, self.output, cache_mib=16)
+
+        def interrupt(event):
+            if event["stage"] == "rows_loaded" and event["table"] == "enderecos":
+                raise RuntimeError("checkpoint misto confirmado")
+
+        with self.assertRaises(RuntimeError):
+            import_contacts(self.inputs, self.output, source_encodings={"enderecos": "utf-8-cp1252"},
+                            batch_size=1, cache_mib=16, progress=interrupt)
+        before = self.stage_state()
+        saved = {row[0]: row[1:] for row in before[0]}["enderecos"]
+        self.assertEqual(saved[0], "utf-8-cp1252")
+        self.assertEqual(saved[2:], (1, 0))
+        original_reader = importer.ContactReader
+
+        def saved_decoder_and_cookie(path, *args, **kwargs):
+            self.assertEqual(Path(path).name, "ENDS-Export.csv")
+            self.assertEqual(kwargs["encoding"], saved[0])
+            self.assertEqual(kwargs["resume_cookie"], saved[1])
+            return original_reader(path, *args, **kwargs)
+
+        with patch.object(importer, "ContactReader", side_effect=saved_decoder_and_cookie):
+            result = import_contacts(self.inputs, self.output, batch_size=1, cache_mib=16)
+        self.assertEqual(result["tables"]["enderecos"], {"rows": 2, "source_rows": 2, "duplicates": 0})
+        self.assertEqual(set(self.query("SELECT endereco FROM enderecos")), {(row[6],) for row in expected})
+        self.assertEqual(self.stage_state()[1]["telefones"], before[1]["telefones"])
+
+    def test_mixed_override_still_refuses_undefined_isolated_cp1252_byte(self):
+        self.fail_address_auto()
+        originals = self.fingerprints()
+        phones_before = self.stage_state()[1]["telefones"]
+        with self.assertRaises(ContactImportError):
+            import_contacts(self.inputs, self.output, source_encodings={"enderecos": "utf-8-cp1252"}, cache_mib=16)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.stage_state()[1]["enderecos"], [])
+        self.assertEqual(self.stage_state()[1]["telefones"], phones_before)
+        self.assertEqual(self.fingerprints(), originals)
+
+    def test_cli_mixed_address_override_resumes_completed_phone_load(self):
+        expected = self.write_mixed_addresses()
+        with self.assertRaises(ContactImportError):
+            import_contacts(self.inputs, self.output, cache_mib=16)
+        phones_before = self.stage_state()[1]["telefones"]
+        script = Path(__file__).resolve().parents[1] / "scripts" / "importar_contatos.py"
+        completed = subprocess.run([sys.executable, str(script), "--folder", str(self.inputs),
+                                    "--output", str(self.output), "--cache-mib", "16",
+                                    "--enderecos-encoding", "utf-8-cp1252"],
+                                   capture_output=True, text=True, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        events = [json.loads(line) for line in completed.stdout.splitlines()]
+        self.assertIn({"stage": "source_already_loaded", "table": "telefones", "rows": 1}, events)
+        self.assertEqual(events[-1]["stage"], "complete")
+        self.assertEqual(events[-1]["tables"]["enderecos"]["rows"], 2)
+        self.assertEqual(set(self.query("SELECT endereco FROM enderecos")), {(row[6],) for row in expected})
+        self.assertEqual(self.stage_state()[1]["telefones"], phones_before)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ are process-global settings, restored when this operation exits.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import contextmanager
 import codecs
 import hashlib
@@ -98,6 +99,88 @@ def _metadata(connection):
 def _set_meta(connection, key, value):
     connection.execute("INSERT INTO _contatos_meta(chave,valor) VALUES (?,?) "
                        "ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor", (key, str(value)))
+
+
+def _canonical_encoding(value):
+    if not isinstance(value, str) or not value:
+        raise ContactImportError("Codificacao por fonte invalida.")
+    try:
+        selected = codecs.lookup(value).name
+        "".encode(selected)
+        return selected
+    except (LookupError, TypeError):
+        raise ContactImportError("Codificacao por fonte desconhecida ou nao textual.") from None
+
+
+def _source_encodings(options):
+    if options is None:
+        return {}
+    if not isinstance(options, Mapping) or set(options) - set(HEADERS):
+        raise ContactImportError("Mapeamento de codificacoes por fonte invalido.")
+    return {table: _canonical_encoding(value) for table, value in options.items()}
+
+
+def _prepare_source_encodings(connection, overrides, partial_exists):
+    """Validate every decoder decision before loading or changing any source."""
+    meta = _metadata(connection)
+    saved = {table: (encoding, rows, complete) for table, encoding, rows, complete in connection.execute(
+        "SELECT tabela,encoding,linhas,completo FROM _contatos_fontes")}
+    effective, updates, resets = {}, {}, []
+    for table in HEADERS:
+        saved_encoding, rows, complete = saved[table]
+        previous = _canonical_encoding(saved_encoding) if saved_encoding is not None else None
+        key = "encoding_override:" + table
+        policy = _canonical_encoding(meta[key]) if key in meta else None
+        desired = overrides.get(table, policy)
+        if desired is None:
+            continue
+        effective[table] = desired
+        if previous != desired:
+            # Metadata alone is insufficient: an old/inconsistent checkpoint
+            # must not allow reinterpretation of already materialized rows.
+            if (rows != 0 or complete or partial_exists
+                    or connection.execute(f"SELECT 1 FROM {_quoted(table)} LIMIT 1").fetchone() is not None):
+                raise ContactImportError("Nao e permitido mudar a codificacao de uma fonte ja carregada ou com banco parcial.")
+            resets.append(table)
+        if policy != desired:
+            updates[key] = desired
+    if updates or resets:
+        with _transaction(connection):
+            for key, value in updates.items():
+                _set_meta(connection, key, value)
+            for table in resets:
+                # TextIO cookies include decoder state. Even a header-only
+                # checkpoint cannot be reused under a different decoder.
+                connection.execute("UPDATE _contatos_fontes SET encoding=NULL,cookie=NULL WHERE tabela=?", (table,))
+    return effective
+
+
+def _encoding_metadata(connection):
+    result = {key: value for key, value in _metadata(connection).items()
+              if key.startswith("encoding_override:")}
+    for table, encoding in connection.execute("SELECT tabela,encoding FROM _contatos_fontes"):
+        if encoding is not None:
+            result["encoding_selected:" + table] = _canonical_encoding(encoding)
+    return result
+
+
+def _save_encoding_metadata(connection, values):
+    meta = _metadata(connection)
+    changed = {key: value for key, value in values.items() if meta.get(key) != value}
+    if changed:
+        with _transaction(connection):
+            for key, value in changed.items():
+                _set_meta(connection, key, value)
+
+
+def _validate_completed_encodings(connection, overrides):
+    meta = _metadata(connection)
+    for table, desired in overrides.items():
+        selected = meta.get("encoding_selected:" + table)
+        policy = meta.get("encoding_override:" + table)
+        known = _canonical_encoding(selected or policy) if selected or policy else None
+        if known != desired or (policy is not None and _canonical_encoding(policy) != desired):
+            raise ContactImportError("O banco publicado usa outra codificacao por fonte; nada foi alterado.")
 
 
 @contextmanager
@@ -433,12 +516,14 @@ def _publish(partial, output):
         raise ContactImportError("Publicacao sem sobrescrita exige Linux ou Windows; parcial verificado preservado.")
 
 
-def import_contacts(input_dir, output, *, encoding="auto", batch_size=100000, cache_mib=512,
+def import_contacts(input_dir, output, *, encoding="auto", source_encodings=None, batch_size=100000, cache_mib=512,
                     full_check=False, progress=None):
     """Load the two known exports into a portable, verified and indexed SQLite.
 
-    Reuse the same paths and parsing options to resume. Sources are never removed;
-    stage.sqlite and SQLite's disk-sort directory remain in OUTPUT.work.
+    Reuse the same paths and parsing options to resume. Per-source decoder
+    overrides persist separately, so an untouched source may be corrected
+    without changing the request or reloading a completed source. Sources are
+    never removed; stage.sqlite and SQLite's sort directory remain in OUTPUT.work.
     """
     if type(batch_size) is not int or not 1 <= batch_size <= 1000000:
         raise ContactImportError("batch-size precisa estar entre 1 e 1000000.")
@@ -455,6 +540,7 @@ def import_contacts(input_dir, output, *, encoding="auto", batch_size=100000, ca
         raise ContactImportError("Callback de progresso invalido.")
     if type(full_check) is not bool:
         raise ContactImportError("full_check precisa ser booleano.")
+    overrides = _source_encodings(source_encodings)
     root, output = _real_path(input_dir), _real_path(output)
     if not root.is_dir() or root == Path(root.anchor):
         raise ContactImportError("Escolha a pasta real que contem os dois CSVs.")
@@ -480,6 +566,7 @@ def import_contacts(input_dir, output, *, encoding="auto", batch_size=100000, ca
                 if partial.exists() or partial.is_symlink():
                     raise ContactImportError("Ha banco final e parcial simultaneamente; preserve ambos e confira o destino.")
                 final = _open_completed(output, request)
+                _validate_completed_encodings(final, overrides)
                 if full_check:
                     _check_integrity(final, progress, True)
                 result = _summary(final, output)
@@ -487,9 +574,11 @@ def import_contacts(input_dir, output, *, encoding="auto", batch_size=100000, ca
                 return result
             _assert_sources(sources)
             stage = _open_database(stage_path, "stage", request, temp_dir, cache_mib)
+            selected_encodings = _prepare_source_encodings(
+                stage, overrides, partial.exists() or partial.is_symlink())
             for table in HEADERS:
                 try:
-                    _load_source(stage, table, sources[table], encoding, batch_size, progress)
+                    _load_source(stage, table, sources[table], selected_encodings.get(table, encoding), batch_size, progress)
                 except ContactReadError as error:
                     raise ContactImportError(f"{FILENAMES[table]}: {error}") from None
             if stage.execute("SELECT count(*) FROM _contatos_fontes WHERE completo=0").fetchone()[0]:
@@ -505,10 +594,12 @@ def import_contacts(input_dir, output, *, encoding="auto", batch_size=100000, ca
                             raise ContactImportError("A contagem da preparacao diverge dos checkpoints.")
                     with _transaction(stage):
                         _set_meta(stage, "estado", "loaded")
+            encoding_metadata = _encoding_metadata(stage)
             stage.close()
             stage = None
             _sync_file(stage_path)
             final = _open_database(partial, "final", request, temp_dir, cache_mib)
+            _save_encoding_metadata(final, encoding_metadata)
             meta = _metadata(final)
             needs_verification = meta.get("estado") != "verified" or (full_check and meta.get("verification") != "full")
             if needs_verification:

@@ -59,6 +59,31 @@ Se a detecção falhar, a mensagem identifica o arquivo e distingue NUL, altera�
 
 Uma falha em `enderecos` não descarta os lotes de `telefones`. Atualize o projeto e repita o mesmo comando para obter o diagnóstico detalhado; a tabela já carregada aparece como `source_already_loaded` e seu CSV não é relido. Se a validação dos endereços já falhou antes de selecionar a codificação, ela será repetida e poderá levar vários minutos novamente. Preserve os arquivos de trabalho e mantenha `--encoding auto` na retomada; trocar a opção global faz a configuração divergir do trabalho existente. Não force outra codificação ou substituição de caracteres sem identificar a causa.
 
+### Codificação por arquivo e recuperação de texto misto
+
+É possível especificar `--enderecos-encoding` ou `--telefones-encoding` sem mudar o `--encoding` global salvo. Uma nova interpretação só é aceita para uma fonte incompleta, com zero linhas confirmadas e tabela de trabalho vazia, antes de existir banco final parcial. Uma opção que corresponde ao decoder já salvo também é aceita. A decisão fica registrada: novas execuções reutilizam a codificação, mesmo se a opção por arquivo for omitida. Fontes já carregadas não são reinterpretadas nem reimportadas.
+
+Quando o arquivo apresenta UTF-8 válido em alguns trechos e bytes isolados de CP1252 em outros, há um modo explícito de recuperação: `utf-8-cp1252`. Ele mantém as sequências UTF-8 válidas e interpreta como CP1252 estrito somente os bytes que não formam UTF-8. Por exemplo, `C3 81` continua sendo `Á`, enquanto `C3` seguido de ASCII pode ser lido como `Ã`. Um byte isolado sem definição em CP1252 ainda causa erro; o modo não ignora registros nem insere caracteres de substituição.
+
+Esse procedimento é uma regra de interpretação para uma origem irregular, não uma prova da intenção original de cada caractere. Sequências ambíguas são interpretadas como UTF-8. Os arquivos originais permanecem disponíveis para conferir e recuperar o conteúdo. O modo não é escolhido pela detecção automática.
+
+Exemplo de retomada após os telefones terem sido concluídos e endereços continuar vazio:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+PASTA="/run/media/rodrigo/12TB/Cellphone/BASE DADOS TELEFONE E ENDEREÇO 15.03"
+
+"$PROJETO/.venv/bin/python" "$PROJETO/scripts/importar_contatos.py" \
+  --folder "$PASTA/Exporta-Data-tels 2023_extraido" \
+  --output "$PASTA/TelefonesEnderecos.sqlite" \
+  --encoding auto \
+  --enderecos-encoding utf-8-cp1252 \
+  --cache-mib 4096 \
+  --batch-size 100000
+```
+
+A fonte com codificação explícita é validada durante a leitura: não passa novamente pela detecção completa de UTF-8/CP1252 antes dos primeiros lotes. Cabeçalhos, estrutura CSV, identidade das fontes, checkpoints e verificações finais continuam sendo conferidos. A deduplicação usa os valores de texto resultantes da interpretação escolhida; representações em bytes diferentes que resultem nos mesmos campos de texto são consideradas o mesmo registro.
+
 Para retomar, execute o mesmo comando, sem modificar os CSVs nem apagar os arquivos auxiliares. A leitura volta ao checkpoint confirmado do CSV, sem reprocessar seu prefixo inteiro. Se a interrupção ocorrer durante a cópia agrupada de uma tabela ou criação de um índice, essa operação ainda não confirmada pode precisar ser refeita. A retomada compara caminho, identidade, tamanho e data de modificação das fontes; não recalcula um hash do arquivo CSV inteiro. Mudança nesses metadados, cabeçalho incompatível ou saída de outro programa fazem o script recusar a retomada. Cache e tamanho de lote podem ser ajustados sem alterar o conteúdo pretendido.
 
 Não apague `-journal`, `-wal` ou `-shm` de bancos em andamento. O modo de diário e a sincronização permanecem ativos. O desempenho real precisa ser medido no HD do servidor; os testes pequenos não representam estes CSVs de aproximadamente 126,5 GB.
