@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 import csv
+import errno
 import os
 from pathlib import Path
 import stat
@@ -19,6 +20,17 @@ from .source_encoding import detect
 
 class ContactReadError(ValueError):
     """A source cannot be read without guessing or discarding data."""
+
+
+def _decode_error(error):
+    return (f"Falha de codificação {error.encoding}: byte {error.start} no bloco lido "
+            "(posição começando em zero). Fontes preservadas.")
+
+
+def _io_error(error):
+    code = error.errno
+    name = errno.errorcode.get(code, "desconhecido")
+    return f"Falha de acesso ou leitura do CSV: errno {code} ({name}). Fontes preservadas."
 
 
 class _RecordLines:
@@ -124,7 +136,22 @@ class ContactReader:
         except ContactReadError:
             self._close()
             raise
-        except (ConsolidationError, OSError, UnicodeError, LookupError, csv.Error, OverflowError, ValueError):
+        except ConsolidationError as error:
+            self._close()
+            raise ContactReadError(str(error)) from None
+        except UnicodeDecodeError as error:
+            self._close()
+            raise ContactReadError(_decode_error(error)) from None
+        except OSError as error:
+            self._close()
+            raise ContactReadError(_io_error(error)) from None
+        except LookupError:
+            self._close()
+            raise ContactReadError("Codificação desconhecida; confira a opção encoding. Fontes preservadas.") from None
+        except csv.Error:
+            self._close()
+            raise ContactReadError("Falha ao ler o cabeçalho CSV; confira aspas e limite de campos. Fontes preservadas.") from None
+        except (UnicodeError, OverflowError, ValueError):
             self._close()
             raise ContactReadError("Não foi possível abrir o CSV; confira arquivo, codificação e checkpoint. Fontes preservadas.") from None
         except BaseException:
@@ -164,7 +191,11 @@ class ContactReader:
                     "Nenhuma linha foi descartada; fontes preservadas."
                 )
             return values, self.cookie
-        except (UnicodeError, csv.Error, OSError, OverflowError):
+        except UnicodeDecodeError as error:
+            raise ContactReadError(_decode_error(error)) from None
+        except OSError as error:
+            raise ContactReadError(_io_error(error)) from None
+        except (UnicodeError, csv.Error, OverflowError):
             raise ContactReadError("Falha ao ler CSV; confira codificação, aspas e integridade. Fontes preservadas.") from None
 
     def assert_unchanged(self):

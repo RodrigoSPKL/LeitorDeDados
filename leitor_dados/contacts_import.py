@@ -491,7 +491,7 @@ def import_contacts(input_dir, output, *, encoding="auto", batch_size=100000, ca
                 try:
                     _load_source(stage, table, sources[table], encoding, batch_size, progress)
                 except ContactReadError as error:
-                    raise ContactImportError(str(error)) from None
+                    raise ContactImportError(f"{FILENAMES[table]}: {error}") from None
             if stage.execute("SELECT count(*) FROM _contatos_fontes WHERE completo=0").fetchone()[0]:
                 raise ContactImportError("A carga das fontes esta incompleta.")
             counts = dict(stage.execute("SELECT tabela,linhas FROM _contatos_fontes"))

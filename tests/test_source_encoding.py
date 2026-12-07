@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from leitor_dados import consolidate as module
+from leitor_dados import source_encoding as encoding_module
 from leitor_dados.consolidate import ConsolidationError, consolidate
 from leitor_dados.source_encoding import detect
 
@@ -86,6 +87,44 @@ class SourceEncodingTests(unittest.TestCase):
         with self.assertRaisesRegex(ConsolidationError, "NUL"):
             consolidate(self.root, encoding="auto", remove_sources=True)
         self.assertTrue(source.exists())
+
+    def test_unknown_byte_diagnostic_has_absolute_offset_and_no_source_payload(self):
+        source = self.root / "a.txt"
+        private = b"PRIVATE_SOURCE_ROW_VALUE"
+        position = 1024 * 1024 + 7
+        source.write_bytes(private + b"a" * (position - len(private)) + b"\x81")
+        before = source.read_bytes()
+        with self.assertRaises(ConsolidationError) as caught:
+            detect(source)
+        message = str(caught.exception)
+        self.assertIn("cp1252", message.lower())
+        self.assertIn("utf-8", message.lower())
+        self.assertIn(str(position), message)
+        self.assertNotIn(private.decode(), message)
+        self.assertEqual(source.read_bytes(), before)
+
+    def test_incremental_failure_position_accounts_for_pending_multibyte_prefix(self):
+        source = self.root / "a.txt"
+        chunk_size = 1024 * 1024
+        source.write_bytes(codecs.BOM_UTF8 + b"a" * (chunk_size - 4) + b"\xc3Z")
+        with self.assertRaises(ConsolidationError) as caught:
+            detect(source)
+        self.assertIn(str(chunk_size - 1), str(caught.exception))
+        self.assertIn("utf-8", str(caught.exception).lower())
+
+    def test_mutation_during_failed_validation_is_reported_before_codec_fallback(self):
+        source = self.write("a.txt", "PRIVATE_SOURCE_ROW_VALUE", "utf-8")
+
+        def invalid_changed(path, encoding):
+            path.write_bytes(path.read_bytes() + b"\n")
+            raise UnicodeDecodeError(encoding, b"\x81", 0, 1, "PRIVATE_DECODER_REASON")
+
+        with patch.object(encoding_module, "_validate", side_effect=invalid_changed):
+            with self.assertRaises(ConsolidationError) as caught:
+                detect(source)
+        self.assertIn("mudou", str(caught.exception))
+        self.assertNotIn("PRIVATE_SOURCE_ROW_VALUE", str(caught.exception))
+        self.assertNotIn("PRIVATE_DECODER_REASON", str(caught.exception))
 
     def test_failed_utf8_without_committed_rows_can_upgrade(self):
         source = self.write("a.csv", "codigo;nome\n001;ação\n", "cp1252")

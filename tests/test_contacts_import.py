@@ -277,6 +277,49 @@ os._exit(9)
                 self.assertEqual(len(verified_indexes), len(importer.INDEXES))
                 self.assertTrue(all("SUM(1)" in statement for statement in verified_indexes))
 
+    def test_bad_address_encoding_retry_never_reopens_completed_phone_source(self):
+        second = self.phone.copy()
+        second[4] = "segunda nota"
+        self.write_sources([self.phone, second])
+        addresses = self.inputs / "ENDS-Export.csv"
+        addresses.write_bytes(addresses.read_bytes() + b"PRIVATE_BAD_ADDRESS_ROW\x81\n")
+        sources_before = self.fingerprints()
+        with self.assertRaises(ContactImportError) as first_error:
+            import_contacts(self.inputs, self.output, batch_size=1, cache_mib=16)
+        self.assertIn("ENDS-Export.csv", str(first_error.exception))
+        self.assertIn("cp1252", str(first_error.exception).lower())
+        self.assertNotIn("PRIVATE_BAD_ADDRESS_ROW", str(first_error.exception))
+        stage = Path(str(self.output) + ".work") / "stage.sqlite"
+
+        def state():
+            with closing(sqlite3.connect(stage)) as connection:
+                metadata = connection.execute("SELECT tabela,encoding,cookie,linhas,completo FROM _contatos_fontes ORDER BY tabela").fetchall()
+                rows = connection.execute("SELECT * FROM telefones ORDER BY rowid").fetchall()
+                return metadata, rows
+
+        before = state()
+        metadata = {row[0]: row[1:] for row in before[0]}
+        self.assertEqual(metadata["telefones"][0], "utf-8-sig")
+        self.assertIsInstance(metadata["telefones"][1], str)
+        self.assertEqual(metadata["telefones"][2:], (2, 1))
+        self.assertEqual(metadata["enderecos"], (None, None, 0, 0))
+        self.assertEqual(len(before[1]), 2)
+        original_reader = importer.ContactReader
+
+        def only_address_reader(path, *args, **kwargs):
+            self.assertEqual(Path(path).name, "ENDS-Export.csv", "Fonte de telefones completa foi reaberta.")
+            return original_reader(path, *args, **kwargs)
+
+        events = []
+        with patch.object(importer, "ContactReader", side_effect=only_address_reader):
+            with self.assertRaises(ContactImportError) as retry_error:
+                import_contacts(self.inputs, self.output, batch_size=1, cache_mib=16, progress=events.append)
+        self.assertEqual(str(retry_error.exception), str(first_error.exception))
+        self.assertIn({"stage": "source_already_loaded", "table": "telefones", "rows": 2}, events)
+        self.assertEqual(state(), before)
+        self.assertEqual(self.fingerprints(), sources_before)
+        self.assertFalse(self.output.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

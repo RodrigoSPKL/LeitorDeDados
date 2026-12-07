@@ -9,12 +9,29 @@ TEXT_SUFFIXES = {".csv", ".tsv", ".txt"}
 
 def _validate(path, encoding):
     decoder = codecs.getincrementaldecoder(encoding)(errors="strict")
+    consumed = 0
+
+    def decode(chunk, *, final=False):
+        nonlocal consumed
+        pending = len(decoder.getstate()[0])
+        try:
+            result = decoder.decode(chunk, final=final)
+        except UnicodeDecodeError as error:
+            # The exception object can exclude a BOM or include buffered bytes
+            # from the previous chunk. Keep an absolute, zero-based offset;
+            # never include the exception's data or repr in public diagnostics.
+            skipped = pending + len(chunk) - len(error.object)
+            error.source_offset = consumed - pending + skipped + error.start
+            raise
+        consumed += len(chunk)
+        return result
+
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            text = decoder.decode(chunk, final=False)
+            text = decode(chunk)
             if "\x00" in text:
                 raise ConsolidationError("Texto contém NUL; confira se é binário ou UTF-16/32 sem BOM. Defina a codificação explicitamente.")
-        if "\x00" in decoder.decode(b"", final=True):
+        if "\x00" in decode(b"", final=True):
             raise ConsolidationError("Texto contém NUL; codificação precisa ser definida explicitamente.")
 
 
@@ -29,15 +46,24 @@ def detect(path):
         if prefix.startswith(marker):
             candidates = [encoding]
             break
+    failures = []
     for encoding in candidates:
         try:
             _validate(path, encoding)
-        except UnicodeDecodeError:
+        except UnicodeDecodeError as error:
+            if _signature(path) != before:
+                raise ConsolidationError("A fonte mudou durante a conferência de codificação.") from None
+            failures.append(f"{encoding}: byte {getattr(error, 'source_offset', error.start)}")
             continue
         if _signature(path) != before:
             raise ConsolidationError("A fonte mudou durante a conferência de codificação.")
         return encoding
-    raise ConsolidationError("Codificação não reconhecida pela política auto (BOM, UTF-8, CP1252). Fontes preservadas; defina a codificação correta.")
+    details = "; ".join(failures)
+    raise ConsolidationError(
+        "Codificação não reconhecida pela política auto (BOM, UTF-8, CP1252). "
+        f"Falhas: {details} (posições em bytes, começando em zero). "
+        "Fontes preservadas; confirme a codificação correta."
+    ) from None
 
 
 def upgrade_to_auto(connection, root, options, progress):

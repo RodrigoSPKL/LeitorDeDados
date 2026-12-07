@@ -3,7 +3,9 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from leitor_dados import contacts_reader as reader_module
 from leitor_dados.contacts_reader import ContactReadError, ContactReader
 
 
@@ -92,6 +94,64 @@ class ContactReaderTests(unittest.TestCase):
         with self.assertRaises(ContactReadError):
             with ContactReader(self.path, self.columns, encoding="utf-8") as reader:
                 list(reader)
+
+    def test_autodetection_keeps_nul_diagnostic_without_exposing_source_text(self):
+        self.path.write_bytes(b"documento|telefone|observacao\nPRIVATE_ROW_VALUE|01|\x00\n")
+        before = self.path.read_bytes()
+        with self.assertRaises(ContactReadError) as caught:
+            with ContactReader(self.path, self.columns) as reader:
+                list(reader)
+        self.assertIn("NUL", str(caught.exception))
+        self.assertNotIn("PRIVATE_ROW_VALUE", str(caught.exception))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_autodetection_reports_rejected_codecs_and_byte_offset_safely(self):
+        private = b"PRIVATE_ROW_VALUE"
+        position = 1024 * 1024 + 7
+        self.path.write_bytes(private + b"a" * (position - len(private)) + b"\x81")
+        with self.assertRaises(ContactReadError) as caught:
+            with ContactReader(self.path, self.columns) as reader:
+                list(reader)
+        message = str(caught.exception)
+        self.assertIn("cp1252", message.lower())
+        self.assertIn("utf-8", message.lower())
+        self.assertIn(str(position), message)
+        self.assertNotIn(private.decode(), message)
+
+    def test_source_mutation_during_detection_keeps_cause(self):
+        self.write([["00000000000", "01", "texto"]])
+
+        def changed(path):
+            path.write_bytes(path.read_bytes() + b"\n")
+            raise reader_module.ConsolidationError("A fonte mudou durante a conferência de codificação.")
+
+        with patch.object(reader_module, "detect", side_effect=changed):
+            with self.assertRaises(ContactReadError) as caught:
+                with ContactReader(self.path, self.columns) as reader:
+                    list(reader)
+        self.assertIn("mudou", str(caught.exception))
+
+    def test_explicit_decode_error_reports_codec_and_byte_without_payload(self):
+        self.path.write_bytes(b"documento|telefone|observacao\nPRIVATE_ROW_VALUE|01|\x81\n")
+        with self.assertRaises(ContactReadError) as caught:
+            with ContactReader(self.path, self.columns, encoding="utf-8") as reader:
+                list(reader)
+        message = str(caught.exception)
+        self.assertIn("utf-8", message.lower())
+        self.assertIn("byte", message.lower())
+        self.assertNotIn("PRIVATE_ROW_VALUE", message)
+
+    def test_open_oserror_reports_errno_without_untrusted_message_or_filename(self):
+        self.write([["00000000000", "01", "texto"]])
+        failure = OSError(5, "PRIVATE_ERROR_MESSAGE", "PRIVATE_ERROR_FILENAME")
+        with patch.object(Path, "open", side_effect=failure):
+            with self.assertRaises(ContactReadError) as caught:
+                with ContactReader(self.path, self.columns, encoding="utf-8") as reader:
+                    list(reader)
+        message = str(caught.exception)
+        self.assertIn("5", message)
+        self.assertNotIn("PRIVATE_ERROR_MESSAGE", message)
+        self.assertNotIn("PRIVATE_ERROR_FILENAME", message)
 
 
 if __name__ == "__main__":
