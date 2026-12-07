@@ -1,0 +1,82 @@
+"""Import the two known pipe-delimited exports into physical indexed SQLite tables."""
+import argparse
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import threading
+from time import monotonic
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from leitor_dados.contacts_import import import_contacts
+
+
+class _ConsoleProgress:
+    """Keep long decoding and SQL phases observable without inventing a percentage."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.stopped = threading.Event()
+        self.stage = "starting"
+        self.stage_started = self.last_output = monotonic()
+        self.thread = threading.Thread(target=self._heartbeat, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self.emit
+
+    def emit(self, event):
+        with self.lock:
+            now = monotonic()
+            if event.get("stage") != self.stage:
+                self.stage = event.get("stage", self.stage)
+                self.stage_started = now
+            self.last_output = now
+            print(json.dumps(event, ensure_ascii=True), flush=True)
+
+    def _heartbeat(self):
+        while not self.stopped.wait(20):
+            with self.lock:
+                now = monotonic()
+                if now - self.last_output < 20:
+                    continue
+                print(json.dumps({"stage": "heartbeat", "etapa": self.stage,
+                                  "segundos_na_etapa": round(now - self.stage_started, 1),
+                                  "pid": os.getpid()}), flush=True)
+                self.last_output = now
+
+    def __exit__(self, *unused):
+        self.stopped.set()
+        self.thread.join()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="TELS-Export.csv e ENDS-Export.csv separados por | para tabelas SQLite com índices e deduplicação do registro completo.")
+    parser.add_argument("--folder", required=True, help="Pasta extraída que contém diretamente os dois CSVs com cabeçalho.")
+    parser.add_argument("--output", required=True, help="Novo arquivo SQLite fora da pasta extraída. As fontes são sempre preservadas.")
+    parser.add_argument("--encoding", default="auto", help="auto valida UTF-8/BOM e CP1252; também aceita uma codificação explícita. Padrão: auto.")
+    parser.add_argument("--batch-size", type=int, default=100000, help="Limite de linhas por lote; há também um limite de memória por lote.")
+    parser.add_argument("--cache-mib", type=int, default=512, help="Cache SQLite em MiB por conexão. Padrão: 512.")
+    parser.add_argument("--full-integrity-check", action="store_true", help="Acrescentar integrity_check completo, potencialmente muito lento no HD. O padrão usa quick_check, hashes, contagens e conferência dos índices.")
+    args = parser.parse_args(argv)
+    try:
+        with _ConsoleProgress() as progress:
+            import_contacts(args.folder, args.output, encoding=args.encoding,
+                            batch_size=args.batch_size, cache_mib=args.cache_mib,
+                            full_check=args.full_integrity_check,
+                            progress=progress)
+    except KeyboardInterrupt:
+        print("Interrompido. CSVs e lotes confirmados preservados; execute o mesmo comando para retomar.", file=sys.stderr)
+        return 130
+    except sqlite3.Error:
+        print("Erro SQLite. Fontes e trabalho parcial preservados; confira espaço livre e o disco. Não apague arquivos journal/WAL.", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, LookupError) as error:
+        print(f"Erro: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
