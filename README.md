@@ -27,6 +27,8 @@ DATA_PATH=/dados/meu-lote/.leitor/published bash /opt/leitor-dados/scripts/linux
 
 Para importar os arquivos `TELS-Export.csv` e `ENDS-Export.csv` separados por `|` em tabelas físicas `telefones` e `enderecos`, com índices para documento, telefone, CEP e UF/cidade, use o [importador de contatos](docs/importar-contatos.md). Ele deduplica registros completos, retoma lotes confirmados e preserva os CSVs e backups.
 
+Para criar um SQLite independente com todos os telefones do DDD 61 e todos os endereços da UF DF, use o [recorte de contatos](docs/recorte-contatos.md). Ele aproveita o banco de trabalho já carregado, cria índices por documento e permite cruzar posteriormente com outro SQLite.
+
 Para criar um arquivo independente só com os registros do DF no formato de 16 campos `|`, com colunas físicas e índice por CPF, use o [recorte por UF](docs/recorte-uf.md). Ele lê o catálogo original sem modificá-lo e gera um SQLite que pode ser copiado e consultado sozinho em outro computador.
 
 Para transformar CSV, TXT com texto livre por linha, planilhas XLSX e bancos SQLite em **um SQLite com o nome da pasta atual**, deduplicando pelo SHA-256 de todos os campos, use o [consolidador SQLite](docs/consolidar-sqlite.md). Ele ignora `backup`; a opção `--apagar-fontes` remove as fontes e subpastas somente após a importação e verificação completas. XLSX exige instalar as dependências opcionais do manual. Esse fluxo é independente do catálogo e da API abaixo.

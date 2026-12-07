@@ -2,6 +2,8 @@
 
 O script `scripts/importar_contatos.py` importa os dois arquivos abaixo, separados por `|`, com cabeçalho. Não usa Docker nem carrega o arquivo inteiro na memória. É um fluxo independente do consolidador JSON, do catálogo e da API do projeto.
 
+Para separar os telefones do DDD 61 e os endereços da UF DF em um novo banco, a partir de um estágio já carregado, consulte o [recorte de contatos](recorte-contatos.md). Ele não exige concluir a deduplicação da base nacional primeiro.
+
 | Arquivo de entrada | Tabela | Campos de texto |
 | --- | --- | --- |
 | `TELS-Export.csv` | `telefones` | `tipo_pessoa`, `documento`, `ddd`, `telefone`, `fone_nota`, `classificacao`, `dtatualizacao`, `bloqueio`, `blacklist`, `cpfvalido`, `whatsapp` |
