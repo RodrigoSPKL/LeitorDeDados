@@ -53,6 +53,8 @@ Planeje espaço para CSVs, estágio, banco final, índices e temporários coexis
 
 Os logs de lotes indicam linhas lidas. Após deduplicar, as contagens indicam registros únicos, não pessoas únicas. Fases de ordenação, índices e verificação podem demorar sem percentual disponível. A CLI imprime `heartbeat` com a etapa e PID quando fica sem outra mensagem por cerca de 20 segundos; isso indica que o programa permanece aberto, não mede avanço do disco.
 
+Se `checking_stage` ficar limitado a leituras de 4 KiB em um HD ocupado, com posições decrescentes, há um [teste opcional de leitura antecipada](prefetch-sqlite.md) que pode ser executado em outro terminal sem reiniciar a importação. O ganho precisa ser medido pelo avanço do importador; o auxiliar mantém as verificações existentes.
+
 `--encoding auto` verifica o arquivo inteiro antes da carga para escolher BOM/UTF-8 ou, como alternativa, CP1252. Isso acrescenta leitura do HD e pode demorar antes do primeiro lote. A escolha automática é uma política, não uma identificação infalível da codificação. Se a codificação correta for conhecida, informe-a explicitamente desde a primeira execução, por exemplo `--encoding utf-8-sig`.
 
 Se a detecção falhar, a mensagem identifica o arquivo e distingue NUL, alteração da fonte, erro de leitura com `errno` e codificações rejeitadas. Nas rejeições da política automática, informa a primeira posição inválida em bytes de cada codificação tentada, começando em zero, sem mostrar conteúdo dos registros. Isso não significa que a codificação correta tenha sido identificada. Erros de decodificação durante leitura com codificação explícita indicam uma posição no bloco lido, não necessariamente no arquivo inteiro.
