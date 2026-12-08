@@ -16,10 +16,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--folder", type=Path, default=Path.cwd())
     parser.add_argument("--max-depth", type=int, default=32)
+    parser.add_argument("--batch-files", type=int, default=128,
+                        help="Arquivos por lote de movimentação durável (1 a 4096; padrão 128).")
+    parser.add_argument("--verbose-files", action="store_true",
+                        help="Exibir cada arquivo movido, além dos resumos por lote.")
     args = parser.parse_args(argv)
     try:
         with _ConsoleProgress() as progress:
-            report = organize_folder(args.folder, max_depth=args.max_depth, progress=progress)
+            def console_event(event):
+                if args.verbose_files or event.get("stage") not in ("file_published", "volume_moved"):
+                    progress(event)
+            report = organize_folder(args.folder, max_depth=args.max_depth,
+                                     batch_files=args.batch_files, progress=console_event)
         return 1 if report["failures"] else 0
     except KeyboardInterrupt:
         print("Interrompido. Preserve backup/extrair-achatar e execute novamente o mesmo comando para retomar.", file=sys.stderr)

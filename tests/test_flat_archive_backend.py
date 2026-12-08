@@ -224,6 +224,76 @@ class FlatArchiveBackendTests(unittest.TestCase):
             backend.extract_set(manifest, self.root / "output", archive)
         self.assertEqual(archive.read_bytes(), before)
 
+    def test_discovery_classifies_each_filename_once_and_probes_plain_files_once(self):
+        for index in range(60):
+            self.file(f"rar-{index:03d}.rar")
+            self.file(f"rar-{index:03d}.r00")
+            self.file(f"rar-{index:03d}.r01")
+            self.file(f"zip-{index:03d}.zip")
+            self.file(f"zip-{index:03d}.z01")
+        for index in range(20):
+            self.file(f"plain-{index:03d}.csv", b"ordinary data")
+            self.file(f"document-{index:03d}.xlsx", b"final container")
+        filenames = 60 * 5 + 20 * 2
+        with patch.object(backend, "_family", wraps=backend._family) as classify, patch.object(
+                backend, "_magic_kind", wraps=backend._magic_kind) as probe:
+            groups = backend.discover_sets(self.root)
+        self.assertEqual(len(groups), 120)
+        self.assertTrue(all(group.error is None for group in groups))
+        self.assertEqual(sum(len(group.volumes) for group in groups), 300)
+        self.assertEqual(classify.call_count, filenames)
+        self.assertEqual(probe.call_count, 20)
+
+    def test_discovery_uses_direntry_stat_without_restat_of_named_archive_paths(self):
+        for name in ("old.rar", "old.r00", "old.r01", "multi.7z.001", "multi.7z.002"):
+            self.file(name)
+        with patch.object(Path, "lstat", side_effect=AssertionError("Discovery must reuse directory metadata")):
+            groups = backend.discover_sets(self.root)
+        self.assertEqual(len(groups), 2)
+        self.assertTrue(all(group.error is None for group in groups))
+        # Extraction still refreshes source signatures; DirEntry's cached link
+        # count is deliberately not used as an authorization to read an archive.
+        with patch.object(backend, "_signature", side_effect=backend.ArchiveBackendError("fresh identity refused")):
+            with self.assertRaisesRegex(backend.ArchiveBackendError, "fresh identity"):
+                backend.inspect_set(groups[0])
+
+    def test_native_output_file_is_synced_before_extract_returns_and_sync_errors_preserve_sources(self):
+        archive = self.file("sync.7z")
+        manifest = backend.ArchiveManifest(backend.ArchiveSet(archive, "7z", (archive,)),
+                                           (backend.ArchiveMember("folder/data.txt", False, 4),), 4, "7zip", "7zz")
+        before = archive.read_bytes()
+        original_fsync, synced = backend.os.fsync, []
+
+        def observe_sync(descriptor):
+            info = os.fstat(descriptor)
+            synced.append((stat.S_ISREG(info.st_mode), info.st_size))
+            return original_fsync(descriptor)
+
+        def extract(command, **kwargs):
+            output = Path(next(value[2:] for value in command if value.startswith("-o") and value != "-aoa"))
+            (output / "folder").mkdir()
+            (output / "folder/data.txt").write_bytes(b"DATA")
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(backend.subprocess, "run", side_effect=extract), patch.object(backend.os, "fsync", side_effect=observe_sync):
+            backend.extract_set(manifest, self.root / "synced", self.root / "synced.log")
+        self.assertIn((True, 4), synced)
+        with patch.object(backend.subprocess, "run", side_effect=extract), patch.object(
+                backend, "_sync_extracted_file", side_effect=OSError("simulated sync failure")):
+            with self.assertRaises(backend.ArchiveBackendError):
+                backend.extract_set(manifest, self.root / "not-synced", self.root / "not-synced.log")
+        self.assertEqual(archive.read_bytes(), before)
+        self.assertEqual((self.root / "not-synced/folder/data.txt").read_bytes(), b"DATA")
+
+    def test_stdlib_copy_does_not_repeat_native_file_sync(self):
+        archive = self.root / "normal.zip"
+        with zipfile.ZipFile(archive, "w") as source:
+            source.writestr("folder/data.txt", b"DATA")
+        manifest = backend.inspect_set(backend.discover_sets(self.root)[0])
+        with patch.object(backend, "_sync_extracted_file", side_effect=AssertionError("_copy already synced the payload")):
+            backend.extract_set(manifest, self.root / "normal-output", self.root / "normal.log")
+        self.assertEqual((self.root / "normal-output/folder/data.txt").read_bytes(), b"DATA")
+
 
 if __name__ == "__main__":
     unittest.main()

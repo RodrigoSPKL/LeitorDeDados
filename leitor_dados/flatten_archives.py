@@ -12,7 +12,7 @@ import stat
 import uuid
 
 from . import flat_archive_backend as backend
-from .contacts_import import ContactImportError, _publish, _sync_directory
+from .contacts_import import ContactImportError, _cleanup_all, _publish, _sync_directory
 
 
 APPLICATION_ID = 0x4C444641
@@ -38,6 +38,20 @@ def _real(path):
     if path != path.resolve() or path.is_symlink() or getattr(path, "is_junction", lambda: False)():
         raise FlattenError("Use uma pasta real, sem links, junções ou componentes '..'.")
     return path
+
+
+def _mkdir_durable(path):
+    """Persist new parent entries before any original is moved below them."""
+    missing, current = [], path
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    for directory in reversed(missing):
+        directory.mkdir()
+        _sync_directory(directory)
+        _sync_directory(directory.parent)
+    if not path.is_dir():
+        raise FlattenError("Uma pasta de destino foi substituída por outro tipo de arquivo.")
 
 
 def _walk(area, *, exclude=(), device=None):
@@ -99,12 +113,14 @@ def _lock(path):
 
 
 class _Organizer:
-    def __init__(self, root, backup, workspace, connection, max_depth, progress):
+    def __init__(self, root, backup, workspace, connection, max_depth, progress, batch_files=128):
         self.root, self.backup, self.workspace, self.connection = root, backup, workspace, connection
         self.max_depth, self.progress = max_depth, progress
         self.device = root.stat().st_dev
         self.failures = []
         self.attempted = set()
+        self.batch_files = batch_files
+        self._reserved_names = None
 
     def event(self, stage, **values):
         if self.progress is not None:
@@ -128,7 +144,7 @@ class _Organizer:
         self.failures.append({"archive": str(archive), "error": str(error)})
         self.event("archive_failed", archive=str(archive), error=str(error))
 
-    def _perform_move(self, row):
+    def _apply_move(self, row, dirty_directories):
         token, source_rel, destination_rel, encoded, kind, done = row
         source, destination = self.path(source_rel), self.path(destination_rel)
         signature = json.loads(encoded)
@@ -137,49 +153,100 @@ class _Organizer:
         if destination.exists():
             if source.exists() or _signature(destination) != signature:
                 raise FlattenError("Destino já ocupado ou alterado; nada foi sobrescrito. Confira o relatório.")
+            dirty_directories.add(destination.parent)
+            if source.parent.exists():
+                dirty_directories.add(source.parent)
         else:
             if not source.exists() or _signature(source) != signature:
                 raise FlattenError("Um arquivo planejado desapareceu ou mudou; movimentação interrompida.")
-            destination.parent.mkdir(parents=True, exist_ok=True)
+            _mkdir_durable(destination.parent)
             _real(destination.parent)
             _publish(source, destination)
-            _sync_directory(destination.parent)
-            if source.parent != destination.parent:
-                _sync_directory(source.parent)
+            dirty_directories.update((destination.parent, source.parent))
             # The destination reservation was committed before rename. A crash
             # at this callback is reconciled without creating another copy.
             self.event("file_published" if kind == "publish" else "volume_moved",
                        source=source_rel, destination=destination_rel)
-        with self.connection:
-            self.connection.execute("UPDATE moves SET done=1 WHERE token=?", (token,))
         return destination
 
+    def _commit_moves(self, rows, *, kind):
+        pending = [row for row in rows if not row[5]]
+        if not pending:
+            return
+        directories = set()
+        failure = None
+        try:
+            self.event("move_batch_planned", files=len(pending), kind=kind)
+            for row in pending:
+                self._apply_move(row, directories)
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            # Sync every changed directory once, including after interruption.
+            # The durable reservations stay pending until all names are synced.
+            _cleanup_all((lambda directory=directory: _sync_directory(directory)
+                          for directory in sorted(directories, key=str)), failure)
+        with self.connection:
+            self.connection.executemany("UPDATE moves SET done=1 WHERE token=?", ((row[0],) for row in pending))
+        self.event("move_batch_committed", files=len(pending), kind=kind)
+
     def replay_moves(self):
-        for row in self.connection.execute("SELECT token,source,destination,signature,kind,done FROM moves WHERE done=0 ORDER BY rowid").fetchall():
-            self._perform_move(row)
+        last = 0
+        while True:
+            saved = self.connection.execute(
+                "SELECT rowid,token,source,destination,signature,kind,done FROM moves "
+                "WHERE done=0 AND rowid>? ORDER BY rowid LIMIT ?", (last, self.batch_files)).fetchall()
+            if not saved:
+                return
+            self._commit_moves([row[1:] for row in saved], kind="resume")
+            last = saved[-1][0]
 
     def move(self, source, destination, kind):
+        self.move_many(((source, destination),), kind=kind)
+        return destination
+
+    def _prepare_move(self, source, destination, kind):
         source_rel, destination_rel = self.relative(source), self.relative(destination)
         existing = self.connection.execute(
             "SELECT token,source,destination,signature,kind,done FROM moves WHERE source=?", (source_rel,)).fetchone()
         if existing is not None:
             if existing[2] != destination_rel:
                 raise FlattenError("O destino difere do planejamento anterior; arquivos preservados.")
-            return self._perform_move(existing)
+            return existing, False
         signature = _signature(source)
         token = hashlib.sha256((source_rel + "\0" + _json(signature) + "\0" + kind).encode()).hexdigest()
-        with self.connection:
-            self.connection.execute("INSERT INTO moves VALUES(?,?,?,?,?,0)",
-                                    (token, source_rel, destination_rel, _json(signature), kind))
-        return self._perform_move((token, source_rel, destination_rel, _json(signature), kind, 0))
+        return (token, source_rel, destination_rel, _json(signature), kind, 0), True
 
-    def publish(self, source):
+    def _reserve_and_move(self, prepared, *, kind):
+        with self.connection:
+            self.connection.executemany("INSERT INTO moves VALUES(?,?,?,?,?,?)",
+                                        (row for row, fresh in prepared if fresh))
+        self._commit_moves([row for row, _ in prepared], kind=kind)
+
+    def move_many(self, items, *, kind):
+        prepared = []
+        for source, destination in items:
+            prepared.append(self._prepare_move(source, destination, kind))
+            if len(prepared) >= self.batch_files:
+                self._reserve_and_move(prepared, kind=kind)
+                prepared.clear()
+        if prepared:
+            self._reserve_and_move(prepared, kind=kind)
+
+    def _names(self):
+        if self._reserved_names is None:
+            self._reserved_names = {path.name.casefold() for path in self.root.iterdir()}
+            self._reserved_names.update(Path(row[0]).name.casefold() for row in self.connection.execute(
+                "SELECT destination FROM moves WHERE kind='publish'"))
+        return self._reserved_names
+
+    def _publication_destination(self, source):
         source_rel = self.relative(source)
         planned = self.connection.execute("SELECT destination FROM moves WHERE source=?", (source_rel,)).fetchone()
         if planned is not None:
-            return self.move(source, self.path(planned[0]), "publish")
-        occupied = {path.name.casefold() for path in self.root.iterdir()}
-        occupied.update(Path(row[0]).name.casefold() for row in self.connection.execute("SELECT destination FROM moves WHERE kind='publish'"))
+            return self.path(planned[0]), None
+        occupied = self._names()
         name = source.name
         if name.casefold() in occupied:
             suffix = Path(name).suffix
@@ -197,7 +264,37 @@ class _Organizer:
                     break
             else:
                 raise FlattenError("Não foi possível reservar um nome único; arquivo preservado.")
-        return self.move(source, self.root / name, "publish")
+        occupied.add(name.casefold())
+        return self.root / name, name.casefold()
+
+    def publish_many(self, sources):
+        prepared, reserved = [], set()
+        try:
+            for source in sources:
+                destination, name = self._publication_destination(source)
+                if name is not None:
+                    reserved.add(name)
+                prepared.append(self._prepare_move(source, destination, "publish"))
+                if len(prepared) >= self.batch_files:
+                    # Reservations become persistent before the first rename.
+                    with self.connection:
+                        self.connection.executemany("INSERT INTO moves VALUES(?,?,?,?,?,?)",
+                                                    (row for row, fresh in prepared if fresh))
+                    reserved.clear()
+                    self._commit_moves([row for row, _ in prepared], kind="publish")
+                    prepared.clear()
+            if prepared:
+                with self.connection:
+                    self.connection.executemany("INSERT INTO moves VALUES(?,?,?,?,?,?)",
+                                                (row for row, fresh in prepared if fresh))
+                reserved.clear()
+                self._commit_moves([row for row, _ in prepared], kind="publish")
+        finally:
+            if reserved:
+                self._names().difference_update(reserved)
+
+    def publish(self, source):
+        self.publish_many((source,))
 
     def empty_directories(self, area, *, exclude=()):
         excluded = set(exclude)
@@ -292,10 +389,10 @@ class _Organizer:
                 raise FlattenError("As partes do conjunto mudaram; arquivos preservados.")
             if stage.exists():
                 attempts = self.workspace / "tentativas"
-                attempts.mkdir(exist_ok=True)
+                _mkdir_durable(attempts)
                 _publish(stage, attempts / (job["id"] + "-" + uuid.uuid4().hex[:12]))
                 _sync_directory(attempts)
-            stage.mkdir(parents=True)
+            _mkdir_durable(stage)
             job["state"] = "extracting"
             self._save_job(job)
             log = self.workspace / "logs" / (job["id"] + ".log")
@@ -315,20 +412,18 @@ class _Organizer:
             return False
         self._validate_volumes(job)
         self._validate_stage(job)
-        for path in _walk(stage, device=self.device):
-            if backend.recognized_archive(path):
-                raise FlattenError("Um compactado não foi resolvido; original preservado.")
-            self.publish(path)
+        def regular_outputs():
+            for path in _walk(stage, device=self.device):
+                if backend.recognized_archive(path):
+                    raise FlattenError("Um compactado não foi resolvido; original preservado.")
+                yield path
+        self.publish_many(regular_outputs())
         self.empty_directories(stage)
         if any(stage.iterdir()):
             raise FlattenError("A área extraída ainda contém itens pendentes; compactados preservados.")
-        for relative, signature in job["volumes"].items():
-            source = self.path(relative)
-            destination = self.workspace / "compactados" / job["id"] / source.name
-            existing = self.connection.execute("SELECT destination FROM moves WHERE source=?", (relative,)).fetchone()
-            if existing is None and (not source.exists() or _signature(source) != signature):
-                raise FlattenError("Uma parte do compactado mudou; conjunto preservado.")
-            self.move(source, destination, "backup")
+        self._validate_volumes(job)
+        self.move_many(((self.path(relative), self.workspace / "compactados" / job["id"] / Path(relative).name)
+                        for relative in job["volumes"]), kind="backup")
         job["state"] = "done"
         self._save_job(job)
         stage.rmdir()
@@ -344,23 +439,35 @@ class _Organizer:
                 self.failure(self.relative(group.archive), error)
 
     def run(self):
-        self.replay_moves()
         saved = self.connection.execute("SELECT data FROM jobs WHERE state NOT IN ('done','superseded') ORDER BY rowid DESC").fetchall()
-        for row in saved:
-            job = json.loads(row[0])
-            try:
-                self.process_job(job)
-            except (backend.ArchiveBackendError, FlattenError, OSError, ContactImportError) as error:
-                self.failure(job["archive"], error)
+        jobs = [json.loads(row[0]) for row in saved]
+        # Pending renames may refer to staged records. Check their original
+        # archive and the staging tree before replay can publish another file.
+        for job in jobs:
+            if job["state"] == "extracted":
+                try:
+                    self._validate_volumes(job)
+                    self._validate_stage(job)
+                except (backend.ArchiveBackendError, FlattenError, OSError, ContactImportError) as error:
+                    self.failure(job["archive"], error)
+        if not self.failures:
+            self.replay_moves()
+            for job in jobs:
+                try:
+                    self.process_job(job)
+                except (backend.ArchiveBackendError, FlattenError, OSError, ContactImportError) as error:
+                    self.failure(job["archive"], error)
         if not self.failures:
             self.process_area(self.root, depth=1)
         if not self.failures:
-            for path in _walk(self.root, exclude=(self.backup,), device=self.device):
-                if path.parent == self.root:
-                    continue
-                if backend.recognized_archive(path):
-                    raise FlattenError("Compactado pendente encontrado; pastas preservadas.")
-                self.publish(path)
+            def originals():
+                for path in _walk(self.root, exclude=(self.backup,), device=self.device):
+                    if path.parent == self.root:
+                        continue
+                    if backend.recognized_archive(path):
+                        raise FlattenError("Compactado pendente encontrado; pastas preservadas.")
+                    yield path
+            self.publish_many(originals())
             self.empty_directories(self.root, exclude=(self.backup,))
         directories = [path.name for path in self.root.iterdir() if path.is_dir() and path != self.backup]
         if directories and not self.failures:
@@ -382,9 +489,11 @@ class _Organizer:
         return report
 
 
-def organize_folder(folder, *, max_depth=32, progress=None):
+def organize_folder(folder, *, max_depth=32, batch_files=128, progress=None):
     if type(max_depth) is not int or not 1 <= max_depth <= 100:
         raise FlattenError("max-depth precisa estar entre 1 e 100.")
+    if type(batch_files) is not int or not 1 <= batch_files <= 4096:
+        raise FlattenError("batch-files precisa estar entre 1 e 4096.")
     if progress is not None and not callable(progress):
         raise FlattenError("Callback de progresso inválido.")
     root = _real(folder)
@@ -404,9 +513,9 @@ def organize_folder(folder, *, max_depth=32, progress=None):
     journal = _real(workspace / "estado.sqlite")
     if workspace.exists() and not journal.exists() and any(workspace.iterdir()):
         raise FlattenError("A pasta de trabalho já contém arquivos alheios; nada foi substituído.")
-    workspace.mkdir(parents=True, exist_ok=True)
+    _mkdir_durable(workspace)
     for name in ("pendentes", "tentativas", "compactados", "logs"):
-        _real(workspace / name).mkdir(exist_ok=True)
+        _mkdir_durable(_real(workspace / name))
     with _lock(workspace / "lock"):
         create = not journal.exists()
         if not create:
@@ -421,7 +530,7 @@ def organize_folder(folder, *, max_depth=32, progress=None):
         connection = sqlite3.connect(journal)
         try:
             connection.execute("PRAGMA trusted_schema=OFF")
-            connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("PRAGMA synchronous=EXTRA")
             connection.execute("PRAGMA journal_mode=DELETE")
             if create:
                 with connection:
@@ -433,7 +542,9 @@ def organize_folder(folder, *, max_depth=32, progress=None):
                                        "signature TEXT NOT NULL,kind TEXT NOT NULL,done INTEGER NOT NULL)")
             if connection.execute("SELECT root,format FROM settings").fetchall() != [(str(root), 1)]:
                 raise FlattenError("O progresso pertence a outra pasta ou versão; preserve-o.")
-            organizer = _Organizer(root, backup, workspace, connection, max_depth, progress)
+            with connection:
+                connection.execute("CREATE INDEX IF NOT EXISTS idx_moves_done ON moves(done)")
+            organizer = _Organizer(root, backup, workspace, connection, max_depth, progress, batch_files)
             return organizer.run()
         finally:
             connection.close()

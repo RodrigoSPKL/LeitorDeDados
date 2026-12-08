@@ -33,7 +33,8 @@ df -h "$PASTA"
 
 python3 "$PROJETO/scripts/extrair_achatar.py" \
   --folder "$PASTA" \
-  --max-depth 32
+  --max-depth 32 \
+  --batch-files 128
 ```
 
 O caminho acima é a pasta inicial de onde todos os resultados serão reunidos. Use-o mesmo quando o terminal estiver em outra pasta. Para se desconectar do `tmux` mantendo a execução, pressione `Ctrl+B`, solte e pressione `D`. Para voltar: `tmux attach -t personas`.
@@ -93,6 +94,8 @@ A extração acontece em uma área de trabalho separada. Os membros e os arquivo
 Arquivos corrompidos, protegidos por senha ou com partes ausentes podem impedir a conclusão. Nesses casos, o compactado de origem permanece disponível e o trabalho parcial é preservado para diagnóstico. A regra de deixar apenas arquivos e `backup` na raiz vale para a execução concluída; uma falha pode deixar a organização incompleta, com as subpastas que ainda contêm originais.
 
 Se interromper a execução, mantenha o conteúdo de `backup`, os registros de controle e as extrações pendentes. Repita o mesmo comando para retomar: o estado persistido identifica os arquivos já publicados e evita criar novas cópias ou novos sufixos a cada tentativa. Não apague pastas parciais, o `estado.sqlite` ou volumes enquanto o programa estiver trabalhando, nem execute duas cópias para a mesma pasta.
+
+Os movimentos são registrados em lotes de até 128 arquivos por padrão, com os destinos persistidos antes de mover qualquer item e com sincronização antes de confirmar a conclusão. Isso reduz as confirmações e as enumerações repetidas. O progresso no terminal mostra resumos por lote; `--verbose-files` permite exibir cada movimentação quando precisar diagnosticar um caso específico. A versão otimizada lê os registros de progresso já existentes. Se a versão anterior estiver rodando, interrompa-a com `Ctrl+C` e espere o prompt voltar antes de atualizar o código e executar novamente. Uma extração que não havia terminado pode precisar ser refeita; arquivos já confirmados são aproveitados. Os detalhes e as medições estão no [manual de otimização](otimizacao-extracao.md).
 
 Para ver o relatório depois da execução:
 

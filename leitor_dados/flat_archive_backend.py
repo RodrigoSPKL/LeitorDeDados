@@ -40,6 +40,8 @@ _PART_RAR = re.compile(r"(.+)\.part(\d+)\.rar\Z", re.I)
 _PART_NUMBERED = re.compile(r"(.+\.(?:7z(?:-\d+)?|zip))\.(\d{3,})\Z", re.I)
 _OLD_RAR = re.compile(r"(.+)\.r(\d{2,})\Z", re.I)
 _SPLIT_ZIP = re.compile(r"(.+)\.z(\d{2,})\Z", re.I)
+_FAMILY_PATTERNS = (("part_rar", _PART_RAR), ("numbered", _PART_NUMBERED),
+                    ("old_rar", _OLD_RAR), ("split_zip", _SPLIT_ZIP))
 
 
 class ArchiveBackendError(ValueError):
@@ -121,15 +123,22 @@ def _magic_kind(path):
     return None
 
 
-def _kind(path):
+def _family(name):
+    """Classify one filename once, without directory scans or filesystem reads."""
+    for key, pattern in _FAMILY_PATTERNS:
+        match = pattern.fullmatch(name)
+        if match:
+            return key, match[1].casefold(), int(match[2])
+    return None
+
+
+def _ordinary_kind(path):
     name = path.name.casefold()
     if path.suffix.casefold() in _FINAL_CONTAINERS:
         return None
-    if _PART_NUMBERED.fullmatch(name):
-        return "split"
-    if _PART_RAR.fullmatch(name) or name.endswith(".rar") or _OLD_RAR.fullmatch(name):
+    if name.endswith(".rar"):
         return "rar"
-    if name.endswith(".zip") or _SPLIT_ZIP.fullmatch(name):
+    if name.endswith(".zip"):
         return "zip"
     if name.endswith(".7z"):
         return "7z"
@@ -141,18 +150,22 @@ def _kind(path):
     return _magic_kind(path)
 
 
+def _kind(path):
+    family = _family(path.name)
+    if family is not None:
+        return {"part_rar": "rar", "numbered": "split", "old_rar": "rar", "split_zip": "zip"}[family[0]]
+    return _ordinary_kind(path)
+
+
 def recognized_archive(path):
     """Recognize named archives, known volume suffixes and common magic bytes."""
     return _kind(Path(path)) is not None
 
 
-def _numbered_group(paths, prefix, pattern, kind, first):
-    pairs = []
-    for path in paths:
-        match = pattern.fullmatch(path.name)
-        if match and match[1].casefold() == prefix:
-            pairs.append((int(match[2]), path))
-    pairs.sort(key=lambda pair: (pair[0], pair[1].name))
+def _numbered_group(pairs, kind, first):
+    # Family membership and numeric suffixes were collected in the single
+    # directory pass. Re-parsing every volume here made large sets costly.
+    pairs = sorted(pairs, key=lambda pair: (pair[0], pair[1].name))
     numbers = [number for number, _ in pairs]
     error = None
     if not numbers or any(number != first + index for index, number in enumerate(numbers)):
@@ -173,60 +186,82 @@ def discover_sets(root, exclude_paths=()):
     def omitted(path):
         return any(path == item or path.is_relative_to(item) for item in excluded)
 
-    def walk_error(error):
-        raise ArchiveBackendError("Nao foi possivel percorrer uma pasta de origem.") from error
-
-    for current, directories, filenames in os.walk(root, followlinks=False, onerror=walk_error):
-        current = Path(current)
-        directories[:] = sorted(name for name in directories
-                                if not (current / name).is_symlink() and not omitted(current / name))
-        paths = sorted((current / name for name in filenames if not omitted(current / name)), key=lambda path: path.name)
+    if omitted(root):
+        return result
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as iterator:
+                entries = sorted(iterator, key=lambda entry: entry.name)
+        except OSError as error:
+            raise ArchiveBackendError("Nao foi possivel percorrer uma pasta de origem.") from error
+        directories, paths, file_entries = [], [], {}
+        for entry in entries:
+            path = current / entry.name
+            if omitted(path):
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if not getattr(entry, "is_junction", lambda: False)():
+                        directories.append(path)
+                else:
+                    paths.append(path)
+                    file_entries[path] = entry
+            except OSError as error:
+                raise ArchiveBackendError("Nao foi possivel conferir uma entrada de origem.") from error
+        pending.extend(reversed(directories))
         used = set()
-        names = {path.name.casefold(): path for path in paths}
+        names = {}
         families = {key: {} for key in ("part_rar", "numbered", "old_rar", "split_zip")}
+        classifications = {}
         for candidate in paths:
-            for key, pattern in (("part_rar", _PART_RAR), ("numbered", _PART_NUMBERED),
-                                 ("old_rar", _OLD_RAR), ("split_zip", _SPLIT_ZIP)):
-                match = pattern.fullmatch(candidate.name)
-                if match:
-                    families[key].setdefault(match[1].casefold(), []).append(candidate)
-                    break
+            names.setdefault(candidate.name.casefold(), []).append(candidate)
+            family = _family(candidate.name)
+            classifications[candidate] = family
+            if family is not None:
+                key, prefix, number = family
+                families[key].setdefault(prefix, []).append((number, candidate))
         for path in paths:
             if path in used:
                 continue
-            match = _PART_RAR.fullmatch(path.name)
-            if match:
-                item = _numbered_group(families["part_rar"][match[1].casefold()], match[1].casefold(), _PART_RAR, "rar", 1)
+            family = classifications[path]
+            if family is not None and family[0] == "part_rar":
+                item = _numbered_group(families["part_rar"][family[1]], "rar", 1)
+            elif family is not None and family[0] == "numbered":
+                item = _numbered_group(families["numbered"][family[1]], "split", 1)
             else:
-                match = _PART_NUMBERED.fullmatch(path.name)
-                if match:
-                    item = _numbered_group(families["numbered"][match[1].casefold()], match[1].casefold(), _PART_NUMBERED, "split", 1)
+                suffix, stem = path.suffix.casefold(), path.stem.casefold()
+                old = family is not None and family[0] == "old_rar"
+                split_zip = family is not None and family[0] == "split_zip"
+                if old or suffix == ".rar" and stem in families["old_rar"]:
+                    prefix = family[1] if old else stem
+                    parts = _numbered_group(families["old_rar"][prefix], "rar", 0)
+                    leaders = names.get(prefix + ".rar", [])
+                    leader = leaders[0] if leaders else None
+                    item = ArchiveSet(leader or parts.archive, "rar", tuple(leaders) + parts.volumes,
+                                      parts.error or ("A parte inicial .rar esta ausente." if not leaders else
+                                                      "Ha partes iniciais RAR com nomes equivalentes." if len(leaders) > 1 else None))
+                elif split_zip or suffix == ".zip" and stem in families["split_zip"]:
+                    prefix = family[1] if split_zip else stem
+                    parts = _numbered_group(families["split_zip"][prefix], "zip-split", 1)
+                    leaders = names.get(prefix + ".zip", [])
+                    leader = leaders[0] if leaders else None
+                    item = ArchiveSet(leader or parts.archive, "zip-split", parts.volumes + tuple(leaders),
+                                      parts.error or ("A parte final .zip esta ausente." if not leaders else
+                                                      "Ha partes finais ZIP com nomes equivalentes." if len(leaders) > 1 else None))
                 else:
-                    old = _OLD_RAR.fullmatch(path.name)
-                    split_zip = _SPLIT_ZIP.fullmatch(path.name)
-                    stem = path.stem.casefold()
-                    if old or path.suffix.casefold() == ".rar" and stem in families["old_rar"]:
-                        prefix = old[1].casefold() if old else stem
-                        parts = _numbered_group(families["old_rar"][prefix], prefix, _OLD_RAR, "rar", 0)
-                        leader = names.get(prefix + ".rar")
-                        item = ArchiveSet(leader or parts.archive, "rar",
-                                          ((leader,) if leader else ()) + parts.volumes,
-                                          parts.error or ("A parte inicial .rar esta ausente." if leader is None else None))
-                    elif split_zip or path.suffix.casefold() == ".zip" and stem in families["split_zip"]:
-                        prefix = split_zip[1].casefold() if split_zip else stem
-                        parts = _numbered_group(families["split_zip"][prefix], prefix, _SPLIT_ZIP, "zip-split", 1)
-                        leader = names.get(prefix + ".zip")
-                        item = ArchiveSet(leader or parts.archive, "zip-split", parts.volumes + ((leader,) if leader else ()),
-                                          parts.error or ("A parte final .zip esta ausente." if leader is None else None))
-                    else:
-                        kind = _kind(path)
-                        if kind is None:
-                            continue
-                        item = ArchiveSet(path, kind, (path,))
+                    kind = _ordinary_kind(path)
+                    if kind is None:
+                        continue
+                    item = ArchiveSet(path, kind, (path,))
             if any(volume in used for volume in item.volumes):
                 continue
             used.update(item.volumes)
-            if any(volume.is_symlink() or not stat.S_ISREG(volume.lstat().st_mode) for volume in item.volumes):
+            # Windows DirEntry.stat reports st_nlink=0. Fresh _signature checks
+            # in inspect/extract enforce nlink=1 before an extractor is invoked.
+            if any(not stat.S_ISREG(file_entries[volume].stat(follow_symlinks=False).st_mode)
+                   for volume in item.volumes):
                 item = ArchiveSet(item.archive, item.kind, item.volumes, "Um volume e link ou arquivo especial.")
             result.append(item)
     return sorted(result, key=lambda item: item.archive.as_posix())
@@ -517,28 +552,71 @@ def _output_file(destination, member):
     return target
 
 
-def _verify_output(manifest, destination):
+def _sync_extracted_file(path, before):
+    # POSIX permits fsync on a read-only descriptor. Windows _commit needs a
+    # writable descriptor, although this function never changes any file bytes.
+    if os.name == "nt" and not before.st_ino:
+        before = _regular(path)  # DirEntry's inode/link values are zero there.
+    flags = (os.O_RDWR if os.name == "nt" else os.O_RDONLY)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(path, flags)
+    try:
+        current = os.fstat(descriptor)
+        if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+                or (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
+                != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)):
+            raise ArchiveBackendError("Um arquivo extraido mudou antes da sincronizacao.")
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _sync_output_directory(path):
+    if os.name == "posix":
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def _verify_output(manifest, destination, *, sync_files=False):
     expected = {member.name: member.size for member in manifest.members if not member.is_dir}
     allowed_directories = {member.name for member in manifest.members if member.is_dir}
     for name in list(expected) + list(allowed_directories):
         allowed_directories.update("/".join(name.split("/")[:end]) for end in range(1, len(name.split("/"))))
-    found = set()
-    for current, directories, files in os.walk(destination, followlinks=False):
-        for name in directories + files:
-            path = Path(current) / name
-            relative = path.relative_to(destination).as_posix()
-            info = path.lstat()
-            if stat.S_ISDIR(info.st_mode):
-                if relative not in allowed_directories:
-                    raise ArchiveBackendError("O descompactador criou uma pasta nao listada.")
-            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                if relative not in expected or info.st_size != expected[relative]:
-                    raise ArchiveBackendError("Arquivo extraido ausente da listagem ou com tamanho divergente.")
-                found.add(relative)
-            else:
-                raise ArchiveBackendError("A saida extraida contem links ou arquivos especiais.")
+    found, directories, pending = set(), [], [destination]
+    while pending:
+        current = pending.pop()
+        directories.append(current)
+        with os.scandir(current) as iterator:
+            for entry in iterator:
+                path = current / entry.name
+                relative = path.relative_to(destination).as_posix()
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode) and not getattr(entry, "is_junction", lambda: False)():
+                    if relative not in allowed_directories:
+                        raise ArchiveBackendError("O descompactador criou uma pasta nao listada.")
+                    pending.append(path)
+                elif stat.S_ISREG(info.st_mode):
+                    # Cached Windows directory metadata does not contain a
+                    # real link count. Keep its fresh regular-file check.
+                    if os.name == "nt":
+                        info = _regular(path)
+                    if info.st_nlink != 1 or relative not in expected or info.st_size != expected[relative]:
+                        raise ArchiveBackendError("Arquivo extraido ausente da listagem ou com tamanho divergente.")
+                    found.add(relative)
+                    if sync_files:
+                        _sync_extracted_file(path, info)
+                else:
+                    raise ArchiveBackendError("A saida extraida contem links ou arquivos especiais.")
     if found != set(expected):
         raise ArchiveBackendError("A extracao nao produziu todos os arquivos listados.")
+    # One flush per directory, not one per member. Payloads written by _copy
+    # were already synchronized; native extractors need the explicit file sync.
+    for path in reversed(directories):
+        _sync_output_directory(path)
+    _sync_output_directory(destination.parent)
 
 
 def extract_set(manifest, destination, log_path):
@@ -620,7 +698,7 @@ def extract_set(manifest, destination, log_path):
             log.write(b"\nExtraction finished; validating listed output.\n")
             log.flush()
             os.fsync(log.fileno())
-        _verify_output(manifest, destination)
+        _verify_output(manifest, destination, sync_files=manifest.backend in ("unrar", "7zip"))
         if any(_signature(path) != signature for path, signature in signatures.items()):
             raise ArchiveBackendError("Um volume mudou durante a extracao; saida nao publicada.")
     except ArchiveBackendError:
