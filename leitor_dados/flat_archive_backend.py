@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import bz2
 from dataclasses import dataclass
+import errno
 import gzip
 import json
 import lzma
@@ -48,6 +49,49 @@ class ArchiveBackendError(ValueError):
     def __init__(self, message, *, details=None):
         super().__init__(message)
         self.details = dict(details or {})
+
+
+def _exception_details(error):
+    """Keep technical coordinates/codes, never the damaged payload or SQL."""
+    if isinstance(error, ArchiveBackendError):
+        return dict(error.details)
+    details = {"exception": type(error).__name__}
+    if isinstance(error, OSError) and error.errno is not None:
+        details.update(errno=error.errno, errno_name=errno.errorcode.get(error.errno, "UNKNOWN"))
+    if isinstance(error, json.JSONDecodeError):
+        details.update(json_position=error.pos, json_line=error.lineno, json_column=error.colno)
+    if isinstance(error, UnicodeDecodeError):
+        details.update(decode_start=error.start, decode_end=error.end, decode_encoding=error.encoding)
+    if isinstance(error, (zipfile.BadZipFile, gzip.BadGzipFile)) and (
+            str(error).startswith(("Bad CRC-32", "CRC check failed"))):
+        details["reason"] = "crc_mismatch"
+    if isinstance(error, NotImplementedError):
+        details["reason"] = "unsupported_feature"
+    return details
+
+
+def _check_log_path(log_path, volumes=(), destination=None):
+    if log_path.is_symlink() or any(parent.is_symlink() for parent in log_path.parents):
+        raise ArchiveBackendError("O log nao pode ser gravado atraves de links.")
+    if log_path.exists():
+        _regular(log_path)
+    if (destination is not None and log_path.absolute().is_relative_to(destination.absolute())
+            or any(log_path.absolute() == volume.absolute() or log_path.exists() and log_path.samefile(volume)
+                   for volume in volumes)):
+        raise ArchiveBackendError("O log precisa ficar fora da extracao e nao pode substituir um volume.")
+
+
+def _record_failure(log_path, error):
+    """A full disk or broken diagnostic log must not hide the original failure."""
+    try:
+        _check_log_path(log_path)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("ab") as log:
+            log.write(b"\nFailure details: " + json.dumps(error.details, ensure_ascii=True).encode("ascii") + b"\n")
+            log.flush()
+            os.fsync(log.fileno())
+    except (OSError, ArchiveBackendError) as log_error:
+        error.details["log_error"] = _exception_details(log_error)
 
 
 @dataclass(frozen=True)
@@ -289,7 +333,8 @@ def _member_name(value, is_dir=False):
     if value.startswith("/") or any(part in ("", ".", "..") or ":" in part for part in parts):
         raise ArchiveBackendError("Caminho absoluto ou travessia recusada no arquivo compactado.")
     if any(part.endswith((" ", ".")) for part in parts):
-        raise ArchiveBackendError("Nome ambiguo terminando em ponto ou espaco foi recusado.")
+        raise ArchiveBackendError("Nome ambiguo terminando em ponto ou espaco foi recusado.",
+                                  details={"reason": "ambiguous_member_name", "member": value})
     if any(re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part, re.I) for part in parts):
         raise ArchiveBackendError("Nome reservado de dispositivo foi recusado.")
     return "/".join(parts)
@@ -341,7 +386,12 @@ def _zip_members(archive):
     except ArchiveBackendError:
         raise
     except (ValueError, OSError, IndexError, RuntimeError, zipfile.BadZipFile, zipfile.LargeZipFile) as error:
-        raise ArchiveBackendError("Nao foi possivel listar o ZIP; confira integridade e formato.") from error
+        details = _exception_details(error)
+        from .archives import ArchiveError
+        if isinstance(error, ArchiveError):
+            # These preflight messages are static strings owned by this project.
+            details["format_error"] = str(error)
+        raise ArchiveBackendError("Nao foi possivel listar o ZIP; confira integridade e formato.", details=details) from error
 
 
 def _tar_members(archive):
@@ -358,7 +408,8 @@ def _tar_members(archive):
     except ArchiveBackendError:
         raise
     except (OSError, tarfile.TarError, EOFError) as error:
-        raise ArchiveBackendError("Nao foi possivel listar o TAR; confira integridade e formato.") from error
+        raise ArchiveBackendError("Nao foi possivel listar o TAR; confira integridade e formato.",
+                                  details=_exception_details(error)) from error
 
 
 def _tail(stream):
@@ -369,31 +420,58 @@ def _tail(stream):
     return "".join(char if char in "\n\t" or ord(char) >= 32 and ord(char) != 127 else "?" for char in text).strip()
 
 
-def _run_listing(command):
+def _run_listing(command, *, log_path=None):
+    if log_path is not None:
+        log_path = Path(log_path)
+        _check_log_path(log_path)
     with tempfile.TemporaryFile() as listing, tempfile.TemporaryFile() as errors:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=listing, stderr=errors)
-        if listing.tell() > MAX_LISTING_BYTES:
-            raise ArchiveBackendError("A listagem do arquivo excede o limite de 64 MiB.")
+        listing_size = listing.tell()
+        details = {"tool_exit_code": result.returncode}
+        if log_path is not None:
+            details["log"] = str(log_path)
+            try:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with log_path.open("ab") as log:
+                    log.write(f"\nListing exit code: {result.returncode}\nSTDOUT (up to 64 MiB):\n".encode("ascii"))
+                    listing.seek(0)
+                    remaining = MAX_LISTING_BYTES
+                    while remaining:
+                        block = listing.read(min(CHUNK, remaining))
+                        if not block:
+                            break
+                        log.write(block)
+                        remaining -= len(block)
+                    log.write(b"\nSTDERR (last 4096 bytes):\n" + _tail(errors).encode("utf-8") + b"\n")
+                    log.flush()
+                    os.fsync(log.fileno())
+            except OSError as error:
+                details["log_error"] = _exception_details(error)
+                if result.returncode == 0 and listing_size <= MAX_LISTING_BYTES:
+                    raise ArchiveBackendError("Nao foi possivel salvar o log da listagem; conjunto preservado.",
+                                              details=details) from error
+        if listing_size > MAX_LISTING_BYTES:
+            raise ArchiveBackendError("A listagem do arquivo excede o limite de 64 MiB.", details=details)
         if result.returncode:
-            diagnostic = _tail(errors) or _tail(listing)
+            details["diagnostic"] = _tail(errors) or _tail(listing)
             raise ArchiveBackendError("O descompactador nao conseguiu listar o conjunto; confira senha, partes e integridade.",
-                                      details={"tool_exit_code": result.returncode, "diagnostic": diagnostic})
+                                      details=details)
         listing.seek(0)
         return listing.read()
 
 
-def _rar_members(item):
+def _rar_members(item, *, log_path=None):
     if any(character in item.archive.name for character in "*?"):
         raise ArchiveBackendError("Nome de RAR com curinga foi recusado; renomeie o conjunto sem mudar as partes.")
     lsar, unrar = shutil.which("lsar"), shutil.which("unrar")
     if not lsar or not unrar:
         raise ArchiveBackendError("RAR exige lsar e unrar. No Ubuntu: sudo apt install unar unrar")
     try:
-        data = json.loads(_run_listing([lsar, "-j", "-nr", str(item.archive)]))
+        data = json.loads(_run_listing([lsar, "-ja", "-nr", str(item.archive)], log_path=log_path))
     except (ValueError, UnicodeError) as error:
         if isinstance(error, ArchiveBackendError):
             raise
-        raise ArchiveBackendError("A listagem JSON do RAR e invalida.") from error
+        raise ArchiveBackendError("A listagem JSON do RAR e invalida.", details=_exception_details(error)) from error
     if not isinstance(data, dict) or data.get("lsarError") or not str(data.get("lsarFormatName", "")).upper().startswith("RAR"):
         raise ArchiveBackendError("O arquivo nao foi reconhecido como RAR integro.")
     properties = data.get("lsarProperties", {})
@@ -431,15 +509,15 @@ def _rar_members(item):
     return members, unrar
 
 
-def _seven_members(item):
+def _seven_members(item, *, log_path=None):
     tool = shutil.which("7zz") or shutil.which("7z")
     if not tool:
         raise ArchiveBackendError("7z ou ZIP dividido exige 7-Zip. No Ubuntu: sudo apt install 7zip")
-    raw = _run_listing([tool, "l", "-slt", "-sccUTF-8", "-spd", "-p-", "--", str(item.archive)])
+    raw = _run_listing([tool, "l", "-slt", "-sccUTF-8", "-spd", "-p-", "--", str(item.archive)], log_path=log_path)
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeError as error:
-        raise ArchiveBackendError("A listagem 7-Zip nao esta em UTF-8 valido.") from error
+        raise ArchiveBackendError("A listagem 7-Zip nao esta em UTF-8 valido.", details=_exception_details(error)) from error
     separator = re.search(r"(?m)^----------\r?$", text)
     if separator is None:
         raise ArchiveBackendError("O 7-Zip nao forneceu uma listagem tecnica de membros.")
@@ -489,8 +567,25 @@ def _compressed_open(path, kind):
     return {"gzip": gzip.open, "bzip2": bz2.open, "xz": lzma.open}[kind](path, "rb")
 
 
-def inspect_set(item):
+def inspect_set(item, *, log_path=None):
     """Validate a complete archive set without changing sources or output."""
+    if log_path is not None:
+        log_path = Path(log_path)
+        _check_log_path(log_path, item.volumes if isinstance(item, ArchiveSet) else ())
+    try:
+        return _inspect_set(item, log_path=log_path)
+    except (ArchiveBackendError, OSError) as error:
+        failure = error if isinstance(error, ArchiveBackendError) else ArchiveBackendError(
+            "Nao foi possivel acessar o conjunto; originais preservados.", details=_exception_details(error))
+        if log_path is not None:
+            failure.details.setdefault("log", str(log_path))
+            _record_failure(log_path, failure)
+        if failure is error:
+            raise
+        raise failure from error
+
+
+def _inspect_set(item, *, log_path=None):
     if not isinstance(item, ArchiveSet) or not item.volumes:
         raise ArchiveBackendError("Conjunto de arquivos invalido.")
     if item.error:
@@ -504,10 +599,10 @@ def inspect_set(item):
     elif item.kind == "tar":
         members, backend = _tar_members(item.archive), "tar"
     elif item.kind == "rar":
-        members, tool = _rar_members(item)
+        members, tool = _rar_members(item, log_path=log_path)
         backend = "unrar"
     elif item.kind in ("7z", "split", "zip-split"):
-        members, tool = _seven_members(item)
+        members, tool = _seven_members(item, log_path=log_path)
         backend = "7zip"
     elif item.kind in ("gzip", "bzip2", "xz"):
         size = 0
@@ -515,8 +610,9 @@ def inspect_set(item):
             with _compressed_open(item.archive, item.kind) as stream:
                 for block in iter(lambda: stream.read(CHUNK), b""):
                     size += len(block)
-        except (OSError, EOFError, lzma.LZMAError) as error:
-            raise ArchiveBackendError("Fluxo compactado corrompido; originais preservados.") from error
+        except (OSError, EOFError, lzma.LZMAError, zlib.error) as error:
+            raise ArchiveBackendError("Fluxo compactado corrompido; originais preservados.",
+                                      details=_exception_details(error)) from error
         members = [ArchiveMember(_compressed_name(item.archive, item.kind), False, size)]
         backend = item.kind
     else:
@@ -628,14 +724,7 @@ def extract_set(manifest, destination, log_path):
             or manifest.expanded_bytes != sum(member.size for member in manifest.members)
             or manifest.archive not in manifest.volumes):
         raise ArchiveBackendError("Manifesto de extracao inconsistente.")
-    if log_path.is_symlink() or any(parent.is_symlink() for parent in log_path.parents):
-        raise ArchiveBackendError("O log nao pode ser gravado atraves de links.")
-    if log_path.exists():
-        _regular(log_path)
-    if (log_path.absolute().is_relative_to(destination.absolute())
-            or any(log_path.absolute() == volume.absolute() or log_path.exists() and log_path.samefile(volume)
-                   for volume in manifest.volumes)):
-        raise ArchiveBackendError("O log precisa ficar fora da extracao e nao pode substituir um volume.")
+    _check_log_path(log_path, manifest.volumes, destination)
     if destination.is_symlink() or destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
         raise ArchiveBackendError("A pasta temporaria de extracao precisa estar vazia e sem links.")
     if any(parent.is_symlink() for parent in destination.parents):
@@ -648,12 +737,14 @@ def extract_set(manifest, destination, log_path):
         raise ArchiveBackendError("Espaco livre insuficiente para os tamanhos declarados.")
     destination.mkdir(parents=True, exist_ok=True)
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    compression_method = None
     try:
         with log_path.open("ab") as log:
             if manifest.backend == "zip":
                 by_name = {member.name: member for member in manifest.members}
                 with zipfile.ZipFile(manifest.archive) as source:
                     for info in source.infolist():
+                        compression_method = info.compress_type
                         normalized = _member_name(info.filename, info.is_dir())
                         if normalized is None:
                             continue
@@ -701,8 +792,15 @@ def extract_set(manifest, destination, log_path):
         _verify_output(manifest, destination, sync_files=manifest.backend in ("unrar", "7zip"))
         if any(_signature(path) != signature for path, signature in signatures.items()):
             raise ArchiveBackendError("Um volume mudou durante a extracao; saida nao publicada.")
-    except ArchiveBackendError:
+    except ArchiveBackendError as error:
+        error.details.setdefault("log", str(log_path))
+        _record_failure(log_path, error)
         raise
     except (OSError, EOFError, ValueError, RuntimeError, zipfile.BadZipFile, tarfile.TarError, lzma.LZMAError, zlib.error) as error:
-        raise ArchiveBackendError("Falha ao extrair ou conferir o conjunto; originais e parcial preservados.",
-                                  details={"log": str(log_path), "exception": type(error).__name__}) from error
+        details = {"log": str(log_path), **_exception_details(error)}
+        if compression_method is not None:
+            details["compression_method"] = compression_method
+        failure = ArchiveBackendError("Falha ao extrair ou conferir o conjunto; originais e parcial preservados.",
+                                      details=details)
+        _record_failure(log_path, failure)
+        raise failure from error

@@ -141,8 +141,16 @@ class _Organizer:
         return target
 
     def failure(self, archive, error):
-        self.failures.append({"archive": str(archive), "error": str(error)})
-        self.event("archive_failed", archive=str(archive), error=str(error))
+        failure = {"archive": str(archive), "error": str(error)}
+        details = backend._exception_details(error)
+        if details:
+            failure["details"] = details
+        self.failures.append(failure)
+        self.event("archive_failed", **failure)
+
+    def inspection_log(self, group):
+        identity = hashlib.sha256(self.relative(group.archive).encode("utf-8")).hexdigest()[:32]
+        return self.workspace / "logs" / (identity + ".listing.log")
 
     def _apply_move(self, row, dirty_directories):
         token, source_rel, destination_rel, encoded, kind, done = row
@@ -351,7 +359,7 @@ class _Organizer:
     def archive(self, group, *, depth):
         if depth > self.max_depth:
             raise FlattenError("Limite de extrações aninhadas atingido; arquivos preservados.")
-        manifest = backend.inspect_set(group)
+        manifest = backend.inspect_set(group, log_path=self.inspection_log(group))
         volumes = list(manifest.volumes)
         signatures = {self.relative(path): _signature(path) for path in volumes}
         identity = {"archive": self.relative(manifest.archive), "volumes": signatures}
@@ -384,7 +392,7 @@ class _Organizer:
                 return False
             group = backend.ArchiveSet(self.path(job["archive"]), job["kind"],
                                        tuple(self.path(value) for value in job["volumes"]))
-            manifest = manifest or backend.inspect_set(group)
+            manifest = manifest or backend.inspect_set(group, log_path=self.inspection_log(group))
             if set(self.relative(path) for path in manifest.volumes) != set(job["volumes"]):
                 raise FlattenError("As partes do conjunto mudaram; arquivos preservados.")
             if stage.exists():
@@ -430,9 +438,11 @@ class _Organizer:
         self.event("archive_backed_up", archive=job["archive"], volumes=len(job["volumes"]), job_id=job["id"])
         return True
 
-    def process_area(self, area, *, depth):
+    def process_area(self, area, *, depth, skip_archives=()):
         exclude = (self.backup,) if area == self.root else ()
         for group in backend.discover_sets(area, exclude_paths=exclude):
+            if self.relative(group.archive) in skip_archives:
+                continue
             try:
                 self.archive(group, depth=depth)
             except (backend.ArchiveBackendError, FlattenError, OSError, ContactImportError) as error:
@@ -457,8 +467,13 @@ class _Organizer:
                     self.process_job(job)
                 except (backend.ArchiveBackendError, FlattenError, OSError, ContactImportError) as error:
                     self.failure(job["archive"], error)
-        if not self.failures:
-            self.process_area(self.root, depth=1)
+            # A failed archive must not block independent newly discovered sets.
+            # The global gate above still protects an invalid extracted checkpoint
+            # before any pending move can be replayed. Do not retry a failed job
+            # twice during this run; changed sources marked superseded may be new.
+            attempted_archives = {job["archive"] for job in jobs
+                                  if job["id"] in self.attempted and job["state"] != "superseded"}
+            self.process_area(self.root, depth=1, skip_archives=attempted_archives)
         if not self.failures:
             def originals():
                 for path in _walk(self.root, exclude=(self.backup,), device=self.device):

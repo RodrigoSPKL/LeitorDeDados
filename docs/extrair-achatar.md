@@ -81,6 +81,7 @@ O controle da operação fica em `backup/extrair-achatar/`:
 | `relatorio.json` | Último relatório da operação |
 | `compactados/ID/` | Compactados originais; volumes de um mesmo conjunto ficam juntos |
 | `logs/ID.log` | Saída do descompactador para aquele conjunto |
+| `logs/ID.listing.log` | Listagem técnica e diagnóstico da inspeção, inclusive quando ela falha antes de criar um trabalho |
 | `pendentes/ID/` | Área de trabalho de um conjunto ainda em processamento |
 | `tentativas/` | Extrações interrompidas preservadas para diagnóstico |
 | `lock` | Reserva do sistema operacional, liberada quando o processo termina |
@@ -104,6 +105,14 @@ cat "/run/media/rodrigo/12TB/Personas/backup/extrair-achatar/relatorio.json"
 ```
 
 Quando um log for indicado, acompanhe-o em outro terminal com `tail -f "CAMINHO_DO_LOG"`. O relatório e os logs podem conter os nomes dos arquivos do acervo e devem permanecer junto dos dados, fora do repositório público.
+
+O relatório parcial mantém os detalhes técnicos em `failures[].details`: classe da exceção, `errno`/`errno_name` para falhas de acesso ou espaço, `tool_exit_code` para ferramentas externas e caminho de `log`. CRC inválido recebe `reason: "crc_mismatch"`; um método ZIP não implementado informa `compression_method`. Uma listagem JSON inválida registra posição, linha e coluna, sem copiar seu conteúdo para o evento. O log local conserva até 64 MiB da saída da listagem e o final do diagnóstico da ferramenta. Uma falha ao gravar o diagnóstico não substitui a causa original já identificada.
+
+A listagem de RAR usa `lsar -ja -nr`: JSON com Unicode escapado em ASCII, sem listar compactados internos como se fossem membros do arquivo externo. Essa opção é documentada pelo [manual do lsar](https://manpages.ubuntu.com/manpages/resolute/man1/lsar.1.html). JSON malformado continua recusado; mudar a representação não garante reparar uma listagem danificada.
+
+Se aparecer `7z ou ZIP dividido exige 7-Zip`, instale `sudo apt-get install -y 7zip` e confira `command -v 7z` ou `command -v 7zz`. Depois repita o comando de extração. Os conjuntos confirmados são aproveitados. Um conjunto pendente que falha novamente não impede a tentativa de outros conjuntos independentes; uma área já confirmada que tenha sido alterada continua bloqueando a retomada antes de movimentar seus arquivos.
+
+Nomes internos terminados em espaço ou ponto continuam recusados para evitar nomes equivalentes ou incompatíveis no destino. O campo `details.member` identifica o membro recusado. A recusa se refere ao caminho **dentro do compactado**; renomear somente o arquivo `.rar` não corrige o membro. O programa preserva o original e não ignora membros nem publica uma extração incompleta para contornar a falha.
 
 `--max-depth 32` limita o aninhamento de compactados; não limita a quantidade de subpastas normais de cada arquivo. Ao atingir o limite, o programa preserva o que falta processar e informa o problema. O comando não promete concluir um compactado danificado ou incompleto.
 

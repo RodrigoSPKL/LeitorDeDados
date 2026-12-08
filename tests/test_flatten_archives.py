@@ -231,7 +231,7 @@ class FlattenArchivesTests(unittest.TestCase):
         extracted = []
         payload = b"identifier\n0001\n"
 
-        def inspect(group):
+        def inspect(group, *, log_path=None):
             return ArchiveManifest(group, (ArchiveMember("data.csv", False, len(payload)),), len(payload), "test")
 
         def extract(manifest, destination, log):
