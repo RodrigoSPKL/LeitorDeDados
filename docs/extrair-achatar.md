@@ -71,6 +71,8 @@ O programa conserva os compactados de todos os níveis, incluindo o `contatos.7z
 
 Planilhas XLSX e outros documentos que usam ZIP internamente permanecem como arquivos finais inteiros. Eles não são desmontados em XML. Esse comando reúne os arquivos; a importação dos registros para o banco é uma etapa separada.
 
+Na inspeção de um compactado comum, a assinatura binária conhecida tem prioridade sobre a extensão. Um 7z chamado `lote.zip`, por exemplo, usa 7-Zip com o formato `7z` explícito, tanto na listagem como na extração. Não é preciso renomear o original: nome, volumes e identidade no checkpoint são preservados, inclusive na retomada. A leitura inicial da assinatura é limitada a 512 bytes e ocorre na inspeção, mantendo a descoberta rápida. Famílias de volumes divididos continuam com seu agrupamento próprio, e os invólucros TAR comprimidos (`.tar.gz`, `.tar.bz2`, `.tar.xz` e equivalentes) mantêm o leitor TAR quando a assinatura externa corresponde ao compressor. Documentos finais como XLSX continuam excluídos. Reconhecer a assinatura não dispensa as verificações de membros, caminhos, CRC e saída completa.
+
 As pastas intermediárias só são removidas quando estão vazias. Arquivos normais já existentes na raiz continuam presentes. Quando arquivos de pastas diferentes têm o mesmo nome, um sufixo determinístico derivado do SHA-256 do caminho lógico de origem evita sobrescrever o arquivo anterior; a correspondência fica registrada no controle da operação. Arquivos com conteúdo igual também são preservados: esse fluxo não deduplica os dados por conteúdo. Não é necessário renomear manualmente para `(2)`, `(3)` ou substituir arquivos.
 
 O controle da operação fica em `backup/extrair-achatar/`:

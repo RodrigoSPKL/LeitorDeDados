@@ -404,7 +404,8 @@ class _Organizer:
             job["state"] = "extracting"
             self._save_job(job)
             log = self.workspace / "logs" / (job["id"] + ".log")
-            self.event("extracting_archive", archive=job["archive"], log=self.relative(log), depth=job["depth"])
+            self.event("extracting_archive", archive=job["archive"], log=self.relative(log),
+                       depth=job["depth"], backend=manifest.backend)
             backend.extract_set(manifest, stage, log)
             if any(_signature(self.path(path)) != signature for path, signature in job["volumes"].items()):
                 raise FlattenError("O compactado mudou durante a extração; saídas preservadas.")

@@ -116,6 +116,7 @@ class ArchiveManifest:
     expanded_bytes: int
     backend: str
     tool: str | None = None
+    native_format: str | None = None
 
     @property
     def archive(self):
@@ -204,6 +205,26 @@ def _kind(path):
 def recognized_archive(path):
     """Recognize named archives, known volume suffixes and common magic bytes."""
     return _kind(Path(path)) is not None
+
+
+def _inspection_kind(item):
+    """Confirm ordinary archive formats without reclassifying split volumes.
+
+    Do this at inspection time, not for every filename during discovery. Keep
+    the original set/name for checkpoints and backups. Compressed TAR wrappers
+    have the outer compressor's signature and must keep their TAR reader.
+    """
+    if (len(item.volumes) != 1 or item.kind in ("split", "zip-split")
+            or _family(item.archive.name) is not None
+            or item.archive.suffix.casefold() in _FINAL_CONTAINERS):
+        return item.kind
+    detected = _magic_kind(item.archive)
+    tar_wrappers = {"gzip": (".tar.gz", ".tgz"), "bzip2": (".tar.bz2", ".tbz", ".tbz2"),
+                    "xz": (".tar.xz", ".txz")}
+    if (item.kind == "tar" and detected in tar_wrappers
+            and item.archive.name.casefold().endswith(tar_wrappers[detected])):
+        return "tar"
+    return detected or item.kind
 
 
 def _numbered_group(pairs, kind, first):
@@ -540,11 +561,13 @@ def _rar_members(item, *, log_path=None):
     return members, unrar
 
 
-def _seven_members(item, *, log_path=None):
+def _seven_members(item, *, log_path=None, format_kind=None):
     tool = shutil.which("7zz") or shutil.which("7z")
     if not tool:
         raise ArchiveBackendError("7z ou ZIP dividido exige 7-Zip. No Ubuntu: sudo apt install 7zip")
-    raw = _run_listing([tool, "l", "-slt", "-sccUTF-8", "-spd", "-p-", "--", str(item.archive)], log_path=log_path)
+    format_switch = ["-t7z"] if format_kind == "7z" else []
+    raw = _run_listing([tool, "l", "-slt", "-sccUTF-8", "-spd", "-p-", *format_switch, "--", str(item.archive)],
+                       log_path=log_path)
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeError as error:
@@ -639,34 +662,37 @@ def _inspect_set(item, *, log_path=None):
     signatures = {path: _signature(path) for path in item.volumes}
     if any(path.parent.resolve() != item.archive.parent.resolve() for path in item.volumes):
         raise ArchiveBackendError("Todos os volumes precisam estar na mesma pasta.")
+    kind = _inspection_kind(item)
     tool = None
-    if item.kind == "zip":
+    native_format = None
+    if kind == "zip":
         members, backend = _zip_members(item.archive), "zip"
-    elif item.kind == "tar":
+    elif kind == "tar":
         members, backend = _tar_members(item.archive), "tar"
-    elif item.kind == "rar":
+    elif kind == "rar":
         members, tool = _rar_members(item, log_path=log_path)
         members, backend = _rar_output_members(members)
-    elif item.kind in ("7z", "split", "zip-split"):
-        members, tool = _seven_members(item, log_path=log_path)
+    elif kind in ("7z", "split", "zip-split"):
+        native_format = "7z" if kind == "7z" else None
+        members, tool = _seven_members(item, log_path=log_path, format_kind=native_format)
         backend = "7zip"
-    elif item.kind in ("gzip", "bzip2", "xz"):
+    elif kind in ("gzip", "bzip2", "xz"):
         size = 0
         try:
-            with _compressed_open(item.archive, item.kind) as stream:
+            with _compressed_open(item.archive, kind) as stream:
                 for block in iter(lambda: stream.read(CHUNK), b""):
                     size += len(block)
         except (OSError, EOFError, lzma.LZMAError, zlib.error) as error:
             raise ArchiveBackendError("Fluxo compactado corrompido; originais preservados.",
                                       details=_exception_details(error)) from error
-        members = [ArchiveMember(_compressed_name(item.archive, item.kind), False, size)]
-        backend = item.kind
+        members = [ArchiveMember(_compressed_name(item.archive, kind), False, size)]
+        backend = kind
     else:
         raise ArchiveBackendError("Formato de arquivo nao suportado.")
     members = _validate_members(members)
     if any(_signature(path) != signature for path, signature in signatures.items()):
         raise ArchiveBackendError("Um volume mudou durante a listagem.")
-    return ArchiveManifest(item, members, sum(member.size for member in members), backend, tool)
+    return ArchiveManifest(item, members, sum(member.size for member in members), backend, tool, native_format)
 
 
 def _copy(source, target, expected):
@@ -768,7 +794,9 @@ def extract_set(manifest, destination, log_path):
         raise ArchiveBackendError("Manifesto de extracao invalido.")
     if (_validate_members(manifest.members) != manifest.members
             or manifest.expanded_bytes != sum(member.size for member in manifest.members)
-            or manifest.archive not in manifest.volumes):
+            or manifest.archive not in manifest.volumes
+            or manifest.native_format not in (None, "7z")
+            or manifest.native_format is not None and manifest.backend != "7zip"):
         raise ArchiveBackendError("Manifesto de extracao inconsistente.")
     _check_log_path(log_path, manifest.volumes, destination)
     if destination.is_symlink() or destination.exists() and (not destination.is_dir() or any(destination.iterdir())):
@@ -825,7 +853,9 @@ def extract_set(manifest, destination, log_path):
                     command = [manifest.tool, operation, "-cfg-", "-o-", "-p-", str(manifest.archive), str(destination) + os.sep]
                     environment = {key: value for key, value in os.environ.items() if key != "RAR"}
                 elif manifest.backend == "7zip":
-                    command = [manifest.tool, "x", "-y", "-aoa", "-sccUTF-8", "-spd", "-p-", "-o" + str(destination), "--", str(manifest.archive)]
+                    format_switch = ["-t7z"] if manifest.native_format == "7z" else []
+                    command = [manifest.tool, "x", "-y", "-aoa", "-sccUTF-8", "-spd", "-p-", "-o" + str(destination),
+                               *format_switch, "--", str(manifest.archive)]
                     environment = None
                 else:
                     raise ArchiveBackendError("Descompactador do manifesto desconhecido.")
