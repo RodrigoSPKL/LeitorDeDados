@@ -275,7 +275,7 @@ class _Importer:
         deferred = kind in ("csv", "text")
         requested = False
         options = {"checkpoint_requested": lambda: requested} if deferred else {}
-        if kind == "xlsx":
+        if kind in ("xls", "xlsx"):
             from .acervo_isolation import isolated_source
             source_reader = isolated_source(path, kind=kind, encoding=self.encoding, checkpoint=checkpoint)
         else:

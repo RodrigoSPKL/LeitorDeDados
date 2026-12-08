@@ -88,11 +88,26 @@ Reprodução: `python3 scripts/benchmark_leitores_acervo.py --rows 100000 --batc
 
 O banco fica em seu nome definitivo durante a carga. O estado está em `configuracao`; `partial` significa que existem fontes com erro ou compactados pendentes. Uma fonte com erro não impede a carga dos demais arquivos. Somente fontes integralmente carregadas podem ir para `SALVOS`, e um memo DBF não é retirado da origem enquanto seu DBF estiver incompleto. Preserve o SQLite, o journal, os arquivos restantes e `SALVOS` ao interromper. Para retomar, repita o comando. Não há exclusão recursiva de fontes.
 
-### Falha nativa durante XLSX
+### Falha nativa durante Excel
 
-O leitor XLSX deste importador roda em um processo filho, com o mesmo Python do comando e sem acesso ao banco de saída. Ele envia registros em JSON com tamanho limitado; não usa pickle. O processo principal confirma os lotes e só considera a planilha completa após a saída limpa do filho. Uma queda nativa, frame incompleto ou código de erro mantém a planilha na origem e registra os detalhes, permitindo continuar as outras fontes. Um prefixo já confirmado retoma pelo mesmo ordinal. CSV/TXT continuam no leitor direto com checkpoints por lote.
+Os leitores XLS e XLSX deste importador rodam em processos filhos, com o mesmo Python do comando e sem acesso ao banco de saída. Eles enviam registros em JSON com tamanho limitado; não usam pickle. O processo principal confirma os lotes e só considera a planilha completa após a saída limpa do filho. Uma queda nativa, frame incompleto ou código de erro mantém a planilha na origem e registra os detalhes, permitindo continuar as outras fontes. Checkpoints XLS antigos preservam a posição por aba/linha mesmo sem contador de transporte; XLSX preserva seu ordinal. CSV/TXT continuam no leitor direto com checkpoints por lote.
 
 O `faulthandler` fica habilitado no comando e no leitor filho para registrar rastreamentos técnicos em novas quedas. Ele não captura valores das células. As proteções XML existentes continuam obrigatórias. Isolar o leitor contém a falha; não prova a causa de um `Segmentation fault` do Python e não corrige um defeito nativo que aconteça no processo principal. Ler dez registros com sucesso comprova apenas aquele prefixo do arquivo. O ambiente dedicado reduz a influência de extensões opcionais, sem remover pacotes do ambiente anterior.
+
+Quando persistirem falhas nativas no Python 3.14.4, uma alternativa testada é executar com Python 3.14.7 gerenciado em outro ambiente, mantendo o Python do Ubuntu e o ambiente anterior. O [gerenciamento de Python do uv](https://docs.astral.sh/uv/guides/install-python/) fornece essa instalação isolada; os binários são do projeto Astral python-build-standalone. Isso troca o runtime da execução, não demonstra a causa da queda anterior. O SQLite e seus checkpoints são os mesmos.
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+FERRAMENTA_UV="$PROJETO/.venv-acervo/bin/uv"
+
+git -C "$PROJETO" pull --ff-only &&
+"$PROJETO/.venv-acervo/bin/python" -m pip install 'uv==0.13.13' &&
+"$FERRAMENTA_UV" python install --no-bin 3.14.7 &&
+"$FERRAMENTA_UV" venv --allow-existing --managed-python --python 3.14.7 --seed "$PROJETO/.venv-acervo-3147" &&
+"$PROJETO/.venv-acervo-3147/bin/python" -m pip install -r "$PROJETO/requirements-acervo.txt"
+```
+
+Depois execute o mesmo comando de importação com `"$PROJETO/.venv-acervo-3147/bin/python" -X faulthandler`. A instalação `--no-bin` não cria um novo `python3` no PATH. Preserve o banco e o journal para que o próprio SQLite recupere transações interrompidas.
 
 Exemplos no SQLite em modo somente leitura:
 

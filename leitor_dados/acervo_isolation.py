@@ -1,4 +1,4 @@
-"""Contain native XLSX reader failures without sharing the output database."""
+"""Contain native Excel reader failures without sharing the output database."""
 from __future__ import annotations
 
 import json
@@ -28,8 +28,8 @@ def _tail(stream):
     return "".join(char if char in "\n\t" or ord(char) >= 32 and ord(char) != 127 else "?" for char in value).strip()
 
 
-def _failure(message, process, diagnostics, *, protocol=None):
-    details = {"worker": "xlsx", "child_exit_code": process.returncode}
+def _failure(message, process, diagnostics, *, kind="xlsx", protocol=None):
+    details = {"worker": kind, "child_exit_code": process.returncode}
     if process.returncode is not None and process.returncode < 0:
         number = -process.returncode
         details["signal"] = number
@@ -75,7 +75,7 @@ def _read_exact(stream, count):
     return b"".join(chunks)
 
 
-def _record(payload):
+def _record(payload, kind="xlsx"):
     try:
         value = json.loads(payload)
     except (ValueError, UnicodeError, RecursionError):
@@ -83,15 +83,19 @@ def _record(payload):
     if (not isinstance(value, dict) or set(value) != {"tabela", "tipo", "dados", "conteudo", "checkpoint"}
             or not isinstance(value["tabela"], str) or not isinstance(value["tipo"], str)
             or value["conteudo"] is not None or not isinstance(value["checkpoint"], dict)
-            or value["checkpoint"].get("kind") != "xlsx"
+            or value["checkpoint"].get("kind") != kind
             or type(value["checkpoint"].get("ordinal", 0)) is not int
             or value["checkpoint"].get("ordinal", 0) < 0
             or type(value["checkpoint"].get("done", False)) is not bool):
         raise ValueError("invalid_record")
+    if kind == "xls" and any(type(value["checkpoint"].get(key)) is not int
+                             or value["checkpoint"][key] < 0 for key in ("sheet", "row")):
+        raise ValueError("invalid_xls_position")
     if value["tipo"] == "controle":
         if value["dados"] is not None or not value["checkpoint"].get("done"):
             raise ValueError("invalid_completion")
-    elif value["tipo"] != "registro" or value["checkpoint"].get("done") or not isinstance(value["dados"], dict):
+    elif (value["tipo"] != ("xls" if kind == "xls" else "registro")
+          or value["checkpoint"].get("done") or not isinstance(value["dados"], dict)):
         raise ValueError("invalid_record_kind")
     return SourceRecord(value["tabela"], value["tipo"], value["dados"], None, value["checkpoint"])
 
@@ -103,17 +107,22 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None):
     the destination database path or a database handle. Committed prefixes can
     be resumed if its native parser dies after producing earlier valid records.
     """
-    if kind != "xlsx" or not isinstance(encoding, str) or not encoding:
-        raise AcervoReadError("O leitor isolado aceita somente XLSX com codificacao valida.")
+    if kind not in ("xlsx", "xls") or not isinstance(encoding, str) or not encoding:
+        raise AcervoReadError("O leitor isolado aceita somente XLS/XLSX com codificacao valida.")
     if checkpoint is not None and not isinstance(checkpoint, dict):
-        raise AcervoReadError("Checkpoint XLSX invalido para o leitor isolado.")
+        raise AcervoReadError("Checkpoint Excel invalido para o leitor isolado.")
+    if checkpoint and checkpoint.get("kind", kind) != kind:
+        raise AcervoReadError("Checkpoint pertence a outro formato de leitor.")
     ordinal = (checkpoint or {}).get("ordinal", 0)
     if type(ordinal) is not int or ordinal < 0:
-        raise AcervoReadError("Contador de registros XLSX invalido no checkpoint.")
+        raise AcervoReadError("Contador de registros Excel invalido no checkpoint.")
+    if kind == "xls" and checkpoint and any(type(checkpoint.get(key)) is not int or checkpoint[key] < 0
+                                            for key in ("sheet", "row")):
+        raise AcervoReadError("Posicao XLS invalida no checkpoint.")
     request = json.dumps({"path": str(Path(path).absolute()), "kind": kind, "encoding": encoding,
                           "checkpoint": checkpoint}, ensure_ascii=True, allow_nan=False).encode("ascii") + b"\n"
     if len(request) > MAX_REQUEST_BYTES:
-        raise AcervoReadError("Pedido do leitor XLSX excede o limite; fonte preservada.")
+        raise AcervoReadError("Pedido do leitor Excel excede o limite; fonte preservada.")
     with tempfile.TemporaryFile() as diagnostics:
         process = subprocess.Popen(_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics,
                                    close_fds=True)
@@ -125,7 +134,8 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None):
                 process.stdin.close()
             except BrokenPipeError:
                 process.wait()
-                raise _failure("O leitor XLSX encerrou antes de receber o pedido; fonte preservada.", process, diagnostics) from None
+                raise _failure("O leitor Excel encerrou antes de receber o pedido; fonte preservada.",
+                               process, diagnostics, kind=kind) from None
             while True:
                 prefix = _read_exact(process.stdout, 4)
                 if not prefix:
@@ -145,7 +155,7 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None):
                     protocol_error = "truncated_payload"
                     break
                 try:
-                    record = _record(payload)
+                    record = _record(payload, kind)
                 except ValueError as error:
                     protocol_error = str(error)
                     break
@@ -166,8 +176,8 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None):
             else:
                 process.wait()
             if process.returncode != 0 or protocol_error or completion is None:
-                raise _failure("O leitor XLSX falhou; fonte e lotes confirmados preservados.", process, diagnostics,
-                               protocol=protocol_error or ("missing_completion" if completion is None else None))
+                raise _failure("O leitor Excel falhou; fonte e lotes confirmados preservados.", process, diagnostics,
+                               kind=kind, protocol=protocol_error or ("missing_completion" if completion is None else None))
             yield completion
         finally:
             _stop(process)

@@ -4,7 +4,7 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 
 ## Verificações realizadas
 
-**567 testes automatizados foram executados: 562 passaram e 5 foram ignorados** no Windows: quatro exigem links simbólicos indisponíveis neste ambiente e um exige SIGSEGV POSIX. Também foram executadas as verificações por CLI e HTTP abaixo.
+**575 testes automatizados foram executados: 569 passaram e 6 foram ignorados** no Windows: quatro exigem links simbólicos indisponíveis neste ambiente e dois exigem SIGSEGV POSIX. Também foram executadas as verificações por CLI e HTTP abaixo.
 
 - Testes automatizados de importação CSV/JSONL, normalização, zeros iniciais, lotes, fontes mistas, falhas e publicação de versões.
 - Testes de descoberta e extração recursiva ZIP, ZIP64 e TAR com gzip/bzip2/xz; cache, diretórios aninhados, preservação dos originais, limites de expansão, metadados e caminhos inválidos.
@@ -49,6 +49,8 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 A inspeção visual da interface original do catálogo não foi concluída: a ferramenta de automação interrompeu a execução porque não conseguiu confirmar o endereço atual do navegador com segurança. Isso não afetou os testes HTTP ou as operações SQLite. O novo portal independente foi posteriormente inspecionado no Chrome, conforme descrito acima.
 
 ## Repetir os testes
+
+Isolamento XLS e runtime: oito regressões adicionais validam planilha XLS real, quadro de dados e erro, retomada de checkpoints anteriores por aba/linha sem ordinal, retomada com novo contador, falha nativa e conclusão recusada após saída anormal. Os 19 testes dos dois trabalhadores Excel passaram no Linux/WSL, incluindo SIGSEGV real. Uma instalação gerenciada CPython 3.14.7 via uv 0.13.13 foi testada isoladamente no Linux: instalação, ambiente, dependências e os 85 testes distintos do acervo passaram em dois grupos. O Python do sistema permaneceu intacto. Isso não comprova a causa da falha remota de Python 3.14.4; os endereços do rastreamento não foram resolvidos a símbolos. A execução com runtime alternativo e o isolamento dos dois leitores preservam o formato do banco e das posições de leitura.
 
 Isolamento XLSX: 13 regressões adicionais passaram nos casos aplicáveis no Windows e todos os casos no Ubuntu/WSL, incluindo SIGSEGV real em um filho. Foram conferidos frames JSON limitados, ordinais, EOF parcial, retorno não zero, falha após emitir controle final, fechamento antecipado, planilha real com fórmulas/repetições e preservação de prefixo confirmado enquanto um TXT independente conclui. O filho não recebe o banco de saída; sucesso só é liberado após saída limpa. Os 77 testes do acervo passaram no Linux/WSL. O faulthandler permanece habilitado e a documentação usa ambiente dedicado. A falha original no Python 3.14.4 do usuário não foi reproduzida: um teste remoto de dez registros passou, o que valida apenas esse prefixo. Isolamento não demonstra a causa nem corrige uma falha nativa no processo principal.
 

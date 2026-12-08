@@ -1,4 +1,4 @@
-"""Read one XLSX in a child process; stdout is a bounded JSON frame protocol."""
+"""Read one XLS/XLSX in a child process; stdout is bounded JSON frames."""
 from contextlib import closing
 import json
 from pathlib import Path
@@ -22,12 +22,12 @@ def _disable_core_dump():
 
 def _frame(record):
     if record.conteudo is not None:
-        raise ValueError("XLSX worker does not transport binary attachments")
+        raise ValueError("Excel worker does not transport binary attachments")
     value = {"tabela": record.tabela, "tipo": record.tipo, "dados": record.dados,
              "conteudo": None, "checkpoint": record.checkpoint}
     payload = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if not 0 < len(payload) <= MAX_FRAME_BYTES:
-        raise ValueError("XLSX worker frame exceeds its limit")
+        raise ValueError("Excel worker frame exceeds its limit")
     sys.stdout.buffer.write(struct.pack(">I", len(payload)))
     sys.stdout.buffer.write(payload)
     sys.stdout.buffer.flush()
@@ -41,15 +41,27 @@ def main():
             raise ValueError("Invalid worker request size")
         request = json.loads(raw)
         if (not isinstance(request, dict) or set(request) != {"path", "kind", "encoding", "checkpoint"}
-                or request["kind"] != "xlsx" or not isinstance(request["path"], str)
+                or request["kind"] not in ("xlsx", "xls") or not isinstance(request["path"], str)
                 or not Path(request["path"]).is_absolute()
                 or not isinstance(request["encoding"], str) or not request["encoding"]
                 or request["checkpoint"] is not None and not isinstance(request["checkpoint"], dict)):
             raise ValueError("Invalid worker request")
         from leitor_dados.acervo_readers import read_source
-        with closing(read_source(Path(request["path"]), kind="xlsx", encoding=request["encoding"],
+        from leitor_dados.acervo_types import SourceRecord
+        ordinal = (request["checkpoint"] or {}).get("ordinal", 0)
+        if type(ordinal) is not int or ordinal < 0:
+            raise ValueError("Invalid worker ordinal")
+        with closing(read_source(Path(request["path"]), kind=request["kind"], encoding=request["encoding"],
                                  checkpoint=request["checkpoint"])) as records:
             for record in records:
+                if request["kind"] == "xls":
+                    # Old direct XLS checkpoints have sheet/row but no ordinal.
+                    # Keep their parser positions exactly; ordinal is only the
+                    # resumable transport counter, not the database row count.
+                    if record.tipo != "controle":
+                        ordinal += 1
+                    record = SourceRecord(record.tabela, record.tipo, record.dados, record.conteudo,
+                                          {**record.checkpoint, "ordinal": ordinal})
                 _frame(record)
         return 0
     except Exception as error:
