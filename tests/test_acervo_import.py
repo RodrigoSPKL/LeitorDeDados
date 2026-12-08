@@ -486,7 +486,7 @@ os._exit(77)
         class FailedCheckConnection(sqlite3.Connection):
             def execute(self, statement, *args, **options):
                 if "".join(statement.lower().split()).startswith("pragmaquick_check"):
-                    return SimpleNamespace(fetchall=lambda: [("fictitious integrity failure",)])
+                    return iter([("fictitious integrity failure",)])
                 return super().execute(statement, *args, **options)
 
         def connect(*args, **options):

@@ -4,7 +4,7 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 
 ## Verificações realizadas
 
-**575 testes automatizados foram executados: 569 passaram e 6 foram ignorados** no Windows: quatro exigem links simbólicos indisponíveis neste ambiente e dois exigem SIGSEGV POSIX. Também foram executadas as verificações por CLI e HTTP abaixo.
+**582 testes automatizados foram executados: 576 passaram e 6 foram ignorados** no Windows: quatro exigem links simbólicos indisponíveis neste ambiente e dois exigem SIGSEGV POSIX. Também foram executadas as verificações por CLI e HTTP abaixo.
 
 - Testes automatizados de importação CSV/JSONL, normalização, zeros iniciais, lotes, fontes mistas, falhas e publicação de versões.
 - Testes de descoberta e extração recursiva ZIP, ZIP64 e TAR com gzip/bzip2/xz; cache, diretórios aninhados, preservação dos originais, limites de expansão, metadados e caminhos inválidos.
@@ -49,6 +49,8 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 A inspeção visual da interface original do catálogo não foi concluída: a ferramenta de automação interrompeu a execução porque não conseguiu confirmar o endereço atual do navegador com segurança. Isso não afetou os testes HTTP ou as operações SQLite. O novo portal independente foi posteriormente inspecionado no Chrome, conforme descrito acima.
 
 ## Repetir os testes
+
+Diagnóstico de integridade: sete regressões adicionais passaram no Windows e Linux/WSL com Python 3.14.7. Uma página de árvore de um SQLite fictício foi realmente corrompida; o verificador conservou a mensagem, bloqueou todos os movimentos e manteve os bytes do banco e das fontes. O primeiro erro basta para bloquear a aprovação; o resultado é lido incrementalmente, sem perder a evidência quando há código SQLite adicional. Falha do próprio relatório também não mascara a causa. O diagnóstico padrão inspeciona somente as três tabelas de controle e os contadores, sem varrer `registros`; controles válidos não certificam uma árvore de registros corrompida. Fonte em WAL ou com qualquer sidecar é recusada antes de abrir SQL, sem remover arquivos. Smoke adicional confirmou o hash do banco inalterado, ausência de novos sidecars e relatório JSON coerente. Nenhuma causa foi atribuída à falha real sem seu diagnóstico.
 
 Isolamento XLS e runtime: oito regressões adicionais validam planilha XLS real, quadro de dados e erro, retomada de checkpoints anteriores por aba/linha sem ordinal, retomada com novo contador, falha nativa e conclusão recusada após saída anormal. Os 19 testes dos dois trabalhadores Excel passaram no Linux/WSL, incluindo SIGSEGV real. Uma instalação gerenciada CPython 3.14.7 via uv 0.13.13 foi testada isoladamente no Linux: instalação, ambiente, dependências e os 85 testes distintos do acervo passaram em dois grupos. O Python do sistema permaneceu intacto. Isso não comprova a causa da falha remota de Python 3.14.4; os endereços do rastreamento não foram resolvidos a símbolos. A execução com runtime alternativo e o isolamento dos dois leitores preservam o formato do banco e das posições de leitura.
 

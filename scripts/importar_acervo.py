@@ -1,6 +1,7 @@
 """Build one append-only SQLite and move verified sources into SALVOS."""
 import argparse
 import faulthandler
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -44,6 +45,8 @@ def main(argv=None):
         print(f"Erro de importacao ({type(error).__name__}); arquivos preservados.", file=sys.stderr)
         if type(error).__module__.startswith("leitor_dados"):
             print(str(error), file=sys.stderr)
+            if getattr(error, "details", None):
+                print(json.dumps({"stage": "import_failed", "details": error.details}, ensure_ascii=True), file=sys.stderr)
         return 1
 
 

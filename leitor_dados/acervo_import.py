@@ -322,9 +322,23 @@ class _Importer:
             self.event("database_already_verified", rows=self.total_rows)
             return
         self.event("verifying_database", rows=self.total_rows, check="quick_check")
-        results = self.connection.execute("PRAGMA quick_check").fetchall()
-        if len(results) != 1 or results[0][0] != "ok":
-            raise AcervoImportError("Conferencia de integridade falhou; nenhuma fonte sera movida.")
+        messages = []
+        result_count = 0
+        only_ok = True
+        try:
+            # One finding already blocks publication. Limiting errors also keeps
+            # SQLite from losing an initial finding when a later page is unreadable.
+            for row in self.connection.execute("PRAGMA quick_check(1)"):
+                result_count += 1
+                if row[0] != "ok":
+                    only_ok = False
+                    if len(messages) < 100:
+                        messages.append(str(row[0])[:4096])
+        except sqlite3.Error as error:
+            from .sqlite_errors import sqlite_error_details
+            raise self.integrity_failure(messages, sqlite_error_details(error)) from error
+        if result_count != 1 or not only_ok:
+            raise self.integrity_failure(messages)
         maximum = self.connection.execute("SELECT coalesce(max(id),0) FROM registros").fetchone()[0]
         counts = self.connection.execute("SELECT coalesce(sum(linhas),0),coalesce(max(ultimo_id),0),"
                                          "coalesce(sum(ultimo_id-primeiro_id+1),0) FROM lotes").fetchone()
@@ -336,6 +350,24 @@ class _Importer:
         with _transaction(self.connection):
             self.connection.execute("UPDATE configuracao SET valor=? WHERE chave='verificada'", (settings["geracao"],))
         self.event("database_verified", rows=self.total_rows)
+
+    def integrity_failure(self, messages, sqlite_details=None):
+        from .acervo_diagnostics import persist_report
+        report = {"check": "quick_check", "status": "failed", "database": str(self.database),
+                  "sqlite_version": sqlite3.sqlite_version, "messages": messages,
+                  "sqlite_error": sqlite_details, "rows_confirmed": self.total_rows}
+        details = {"check": "quick_check", "errors": messages}
+        if sqlite_details:
+            details.update(sqlite_details)
+        try:
+            details["report"] = str(persist_report(self.database, report))
+        except (OSError, ValueError) as error:
+            # Disk/log failures must never hide the original integrity findings.
+            details["report_error"] = archives._exception_details(error)
+        self.event("database_integrity_failed", **details)
+        failure = AcervoImportError("Conferencia de integridade falhou; nenhuma fonte sera movida.")
+        failure.details = details
+        return failure
 
     def destination(self, source):
         if source["destino"]:

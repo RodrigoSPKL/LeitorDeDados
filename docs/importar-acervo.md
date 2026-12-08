@@ -109,6 +109,27 @@ git -C "$PROJETO" pull --ff-only &&
 
 Depois execute o mesmo comando de importação com `"$PROJETO/.venv-acervo-3147/bin/python" -X faulthandler`. A instalação `--no-bin` não cria um novo `python3` no PATH. Preserve o banco e o journal para que o próprio SQLite recupere transações interrompidas.
 
+### Conferência de integridade com falha
+
+Uma falha de `quick_check` bloqueia as movimentações. O importador grava as mensagens e códigos em um relatório novo dentro de `backup/diagnostico-acervo`, além de exibi-los no evento `database_integrity_failed`. A leitura do resultado é incremental, e o primeiro erro já interrompe a aprovação. Falha ao gravar o relatório não apaga a evidência original. Versões anteriores exibiam somente a mensagem genérica, descartando os detalhes retornados pelo SQLite.
+
+Com o importador parado, comece pelo diagnóstico **somente dos controles**:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+git -C "$PROJETO" pull --ff-only &&
+"$PROJETO/.venv-acervo-3147/bin/python" -X faulthandler \
+  "$PROJETO/scripts/diagnosticar_acervo.py" \
+  --database "/run/media/rodrigo/12TB/Personas/Personas.sqlite" \
+  --check metadata
+```
+
+Esse comando examina cabeçalho, versões, contadores e as tabelas pequenas `configuracao`, `fontes` e `lotes`. Não conta nem verifica todos os registros. O resultado `metadata_checked` significa somente que esses controles passaram; não certifica a tabela `registros` nem o arquivo inteiro. O relatório inclui `scope: metadata_only` para explicitar esse limite.
+
+O diagnóstico usa conexão somente leitura e não recupera, repara ou altera o banco. Se houver journal/WAL/SHM ou cabeçalho WAL, registra os metadados e recusa a inspeção SQL, evitando criar ou modificar sidecars. Os relatórios JSON ficam em novos arquivos, sem sobrescrever fontes ou relatórios anteriores. Caminhos e identificadores do esquema devem permanecer junto do acervo privado.
+
+A opção explícita `--check full --max-errors 1` repete a verificação do banco; pode demorar e deve ser usada quando a análise exigir. `max-errors` limita a quantidade de erros, não o tempo ou as páginas lidas. A [documentação SQLite](https://www.sqlite.org/pragma.html#pragma_integrity_check) também explica que a verificação por tabela não detecta todos os problemas de uso de páginas entre árvores. Não ignore uma falha para liberar `SALVOS`: primeiro identifique o resultado exato e preserve o banco, seus sidecars e as fontes.
+
 Exemplos no SQLite em modo somente leitura:
 
 ```bash
