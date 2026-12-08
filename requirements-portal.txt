@@ -1,0 +1,6 @@
+# Local portal: search API, formatted Excel and PDF exports.
+-r requirements.lock.txt
+-r requirements-excel.txt
+reportlab==5.1.3
+pillow==13.0.0
+charset-normalizer==3.5.3

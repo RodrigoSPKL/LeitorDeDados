@@ -1,4 +1,6 @@
 -r requirements.lock.txt
 -r requirements-excel.txt
+-r requirements-portal.txt
+pypdf==7.3.0
 httpx==0.28.1
 PyYAML==6.0.3

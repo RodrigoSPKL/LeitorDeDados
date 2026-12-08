@@ -31,6 +31,8 @@ Para criar um SQLite independente com todos os telefones do DDD 61 e todos os en
 
 Para criar uma terceira base com uma tabela física que reúna auxílio, telefones e endereços por CPF/documento, use a [unificação das duas bases finais](docs/unificar-bases.md). Ela mantém todas as combinações e registros sem correspondência, permite repetir o documento e preserva as duas origens.
 
+Para consultar essa base por uma interface no navegador, use o [portal de pesquisa e exportação](docs/portal-consulta.md). Ele prepara um índice separado, agrupa resultados por documento e permite combinar buscas por nome, telefone e endereço abreviado, com exportação em Excel ou PDF. Executa no Linux sem Docker, com chave de acesso e opção de acesso pelo Windows por túnel SSH.
+
 Para criar um arquivo independente só com os registros do DF no formato de 16 campos `|`, com colunas físicas e índice por CPF, use o [recorte por UF](docs/recorte-uf.md). Ele lê o catálogo original sem modificá-lo e gera um SQLite que pode ser copiado e consultado sozinho em outro computador.
 
 Para transformar CSV, TXT com texto livre por linha, planilhas XLSX e bancos SQLite em **um SQLite com o nome da pasta atual**, deduplicando pelo SHA-256 de todos os campos, use o [consolidador SQLite](docs/consolidar-sqlite.md). Ele ignora `backup`; a opção `--apagar-fontes` remove as fontes e subpastas somente após a importação e verificação completas. XLSX exige instalar as dependências opcionais do manual. Esse fluxo é independente do catálogo e da API abaixo.

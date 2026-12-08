@@ -1,0 +1,129 @@
+# Portal de consulta da base unificada
+
+O portal abre a base final `DF_Unificada.sqlite` no Linux e oferece pesquisa por documento, nome, telefone e endereço, com resultados agrupados por documento. A interface tem filtros combináveis, detalhes por pessoa e exportação em Excel ou PDF. Não exige Docker e não publica os registros em um site externo.
+
+O portal usa dois arquivos no HD:
+
+- `DF_Unificada.sqlite`: a base final já criada, preservada e aberta somente para leitura.
+- `DF_Pesquisa.sqlite`: um índice separado para localizar as pessoas e seus registros sem varrer a tabela inteira em cada pesquisa.
+
+## 1. Atualizar e instalar
+
+Execute no Linux:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+PASTA="/run/media/rodrigo/12TB/DF"
+
+git -C "$PROJETO" pull --ff-only &&
+"$PROJETO/.venv/bin/python" -m pip install -r "$PROJETO/requirements-portal.txt"
+```
+
+Os comandos usam o ambiente virtual já existente do projeto. Se a pasta `.venv` ainda não existir, crie-a com `python3 -m venv "$PROJETO/.venv"` e repita a instalação. O Ubuntu precisa do pacote `python3-venv` para criar esse ambiente.
+
+Para manter a preparação e o servidor ativos depois de desconectar o SSH, use `tmux`. Se necessário, instale com `sudo apt-get install -y tmux`. Abra uma sessão:
+
+```bash
+tmux new -s portal
+```
+
+Os próximos comandos devem ser executados dentro dessa sessão. Para sair dela mantendo os processos ativos, pressione `Ctrl+B`, solte e pressione `D`. Para voltar: `tmux attach -t portal`.
+
+## 2. Preparar a pesquisa uma vez
+
+Na sessão `tmux`, defina novamente os caminhos e prepare o índice:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+PASTA="/run/media/rodrigo/12TB/DF"
+
+df -h "$PASTA"
+
+"$PROJETO/.venv/bin/python" "$PROJETO/scripts/indexar_portal.py" \
+  --database "$PASTA/DF_Unificada.sqlite" \
+  --output "$PASTA/DF_Pesquisa.sqlite" \
+  --cache-mib 1024 \
+  --batch-size 10000
+```
+
+A preparação lê a base unificada em uma passagem. Para a base desta implantação, isso envolve cerca de 87 milhões de linhas. Ela usa os IDs dos registros de origem para eliminar as repetições produzidas pelas combinações de auxílio, telefone e endereço. Cada documento recebe uma entrada de pesquisa com seus fatos associados; isso não reduz os registros originais da base unificada.
+
+É necessário espaço adicional para o índice e os arquivos temporários. A duração depende do HD, do cache e do volume de texto; os testes pequenos não fornecem uma estimativa confiável para esse disco.
+
+Espere aparecer `"stage": "complete"` no terminal da preparação. Se houver interrupção, preserve os arquivos `.parcial`, a área de trabalho e os journals; repita o mesmo comando para retomar os lotes já confirmados. Uma execução concluída com as mesmas fontes não precisa refazer toda a preparação. Não altere ou substitua a base unificada durante esse processo.
+
+## 3. Abrir o servidor
+
+Depois de concluir o índice, execute:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+PASTA="/run/media/rodrigo/12TB/DF"
+
+"$PROJETO/.venv/bin/python" "$PROJETO/scripts/servir_portal.py" \
+  --database "$PASTA/DF_Unificada.sqlite" \
+  --index "$PASTA/DF_Pesquisa.sqlite" \
+  --host 127.0.0.1 \
+  --port 8080
+```
+
+Mantenha esse processo aberto. No navegador do próprio Ubuntu, acesse **http://127.0.0.1:8080/**.
+
+Na primeira execução, o servidor cria uma chave na pasta pessoal do Linux, com acesso restrito ao usuário. Em outro terminal do Linux, veja a chave:
+
+```bash
+cat "$HOME/.config/leitor-dados/portal.key"
+```
+
+Cole a chave na tela de acesso do portal. Não a coloque em URLs, comandos compartilhados ou no GitHub. A sessão dura até oito horas e usa um cookie `HttpOnly`; a chave não é guardada no armazenamento do navegador. Ao reiniciar o servidor, é necessário entrar novamente.
+
+## 4. Acessar pelo Windows com túnel SSH
+
+O servidor permanece em `127.0.0.1` no Ubuntu. No PowerShell do Windows, abra o túnel:
+
+```powershell
+ssh -a -x -o ClearAllForwardings=no -o ForwardAgent=no -o ForwardX11=no -o ExitOnForwardFailure=yes -N -L 127.0.0.1:8080:127.0.0.1:8080 rodrigo@192.168.15.16
+```
+
+O IP acima é o último endereço usado no projeto. Se mudou, confira no Ubuntu com `ip -br address` e substitua apenas `192.168.15.16`. Confirme a identidade do servidor antes de aceitar uma chave SSH desconhecida.
+
+O terminal do túnel fica ocupado, sem abrir um shell remoto. Deixe-o aberto e acesse **http://127.0.0.1:8080/** no navegador do Windows. Use a mesma chave de acesso do portal.
+
+`ClearAllForwardings=no` permite o encaminhamento local solicitado. Agente SSH e X11 continuam desativados. Se a porta 8080 do Windows já estiver ocupada, use `-L 127.0.0.1:8081:127.0.0.1:8080` e abra `http://127.0.0.1:8081/`.
+
+Fechar o túnel com `Ctrl+C` encerra o acesso pelo Windows. O servidor e a preparação continuam no Linux se estiverem preservados pela sessão `tmux`.
+
+## Pesquisar e interpretar os resultados
+
+Use a busca principal para procurar termos gerais ou abra os filtros de documento, nome, telefone, CEP, UF, cidade, bairro e endereço. A pesquisa ignora diferenças entre maiúsculas/minúsculas e acentos e aceita o início das palavras: `brasi`, por exemplo, pode localizar `Brasília`.
+
+As abreviações de endereço conhecidas são expandidas na busca geral e nos campos de bairro/endereço: `qd` e `qdr` correspondem a `quadra`; `cj` e `conj`, a `conjunto`; `av`, a `avenida`; `r`, a `rua`; `st`, a `setor`. Também são reconhecidos termos como `lt`, `bl`, `apt` e `apto`. Uma consulta como `qd 12 cj 3` procura esses termos; não é necessário escrever SQL nem usar `*`. Abreviações desconhecidas, erros de digitação e apelidos de lugares não são interpretados automaticamente.
+
+Em geral, use pelo menos duas letras por termo ou três dígitos em documento, telefone e CEP. Números curtos de quadra ou conjunto podem ser usados junto dos termos de endereço. Nos filtros numéricos, pontuação é desconsiderada para a pesquisa, preservando o identificador original no resultado. Digitar um documento completo restringe mais a busca; o começo do número pode localizar vários documentos. A UF usa as duas letras completas.
+
+Os resultados são agrupados pelo documento original exato, que continua sendo texto com seus zeros iniciais. CPF/CNPJ não é validado pela interface; documentos escritos de formas diferentes na origem continuam sendo grupos diferentes, embora possam ser localizados pela mesma sequência de dígitos.
+
+Os filtros se combinam por pessoa. Um nome pode vir do auxílio, um telefone de outro registro e o endereço de outra origem. Até mesmo cidade e bairro podem corresponder a endereços diferentes da mesma pessoa. Isso significa que a pessoa possui fatos que atendem aos termos; não comprova que todos descrevem o mesmo endereço nem a residência atual.
+
+O nome vem dos registros de auxílio e pode não estar disponível para documentos presentes apenas nos contatos. A lista mostra um resumo; abra os detalhes para ver mais telefones, endereços, campos e contagens. Valores de `WhatsApp`, bloqueio e outras flags são os valores das fontes, sem verificação de situação atual.
+
+Pesquisas muito amplas podem atingir o tempo ou o limite de memória da consulta. Acrescente documento, cidade, telefone ou outros termos para refinar. A paginação mantém os filtros da busca; ao alterá-los, inicie uma nova pesquisa.
+
+## Exportar Excel ou PDF
+
+O botão de exportação aplica os filtros atuais e exporta as primeiras pessoas encontradas até o limite escolhido, na ordem da pesquisa. A exportação não depende apenas da página visível e não significa que todos os resultados possíveis foram incluídos.
+
+- **Excel:** até 10.000 pessoas, com até 100 fatos de cada origem por pessoa. As abas `Pessoas`, `Telefones`, `Enderecos`, `Auxilios` e `Resumo` preservam campos e identificadores textuais. Outros campos disponíveis ficam em JSON. Textos acima do limite de uma célula são divididos na aba `TextosLongos`, com referência e partes para reconstrução. Há também limites de tamanho e de quantidade total de fatos; refine os filtros se a exportação for recusada.
+- **PDF:** até 500 pessoas, com até 10 fatos de cada origem por pessoa. O relatório tem filtros, documentos, blocos de detalhes e números de página. Contagens e avisos indicam os detalhes limitados; textos extensos podem ser resumidos para caber no relatório. Use o Excel para mais detalhes do recorte.
+
+As contagens de origem podem ser maiores que a quantidade de fatos incluídos. Os arquivos sinalizam essa limitação. Datas, valores, coordenadas e flags permanecem conforme os registros disponíveis; a exportação não atualiza nem completa informações ausentes.
+
+## Arquivos, privacidade e cópia para outro computador
+
+As consultas usam requisições `POST`: os filtros não são incluídos na URL. O servidor desativa o log de acesso padrão, exige a chave e não carrega bibliotecas ou serviços externos no navegador. Os arquivos de dados e a chave são locais e não fazem parte do repositório público.
+
+Mantenha o servidor em `127.0.0.1` e use o túnel para acesso de outro computador. Para manter o portal disponível, é o Linux que precisa continuar ligado, com o HD montado e o processo do servidor ativo.
+
+O índice `DF_Pesquisa.sqlite` guarda dados de consulta e também deve ser tratado como privado. Ele não substitui o backup da base: o portal exige a presença da `DF_Unificada.sqlite` correspondente, sem alterações. Mudanças no tamanho ou na data do arquivo invalidam o índice. Uma remontagem ou cópia que preserve tamanho e data pode ser reconhecida após uma conferência adicional do formato, dos contadores e dos metadados da base, sem reconstruir toda a pesquisa. Essa conferência não é um checksum completo do arquivo.
+
+Para levar o portal para outro computador ou outro disco, copie a base final e o índice preservando as datas, por exemplo com `cp -p`, e instale o projeto. Se as verificações não reconhecerem a cópia, prepare um novo índice no destino, usando outro nome caso já exista um arquivo incompatível. Copiar somente o índice não basta. A retomada de uma preparação parcial continua exigindo exatamente a origem usada quando o trabalho começou.

@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>Acervo — encontre conexões</title>
+  <link rel="stylesheet" href="/portal.css">
+  <script src="/portal.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#pesquisa">Ir para a pesquisa</a>
+  <header class="site-header">
+    <nav class="navigation shell" aria-label="Navegação principal">
+      <a class="brand" href="/" aria-label="Acervo, início">
+        <svg width="29" height="29" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="3" y="3" width="11" height="11" rx="4" fill="currentColor"/><rect x="18" y="3" width="11" height="11" rx="4" fill="currentColor" opacity=".38"/><rect x="3" y="18" width="11" height="11" rx="4" fill="currentColor" opacity=".38"/><rect x="18" y="18" width="11" height="11" rx="4" fill="currentColor"/></svg>
+        <span>Acervo</span>
+      </a>
+      <div class="navigation-center"><a href="#pesquisa" aria-current="page">Pesquisar</a><button id="about-button" class="nav-link" type="button">Sobre a busca</button></div>
+      <button id="session-button" class="session-button" type="button"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span id="session-label">Entrar</span></button>
+    </nav>
+  </header>
+
+  <main class="shell" id="main-content">
+    <section class="hero" aria-labelledby="hero-title">
+      <p class="eyebrow">INFORMAÇÃO QUE FAZ SENTIDO</p>
+      <h1 id="hero-title">Encontre conexões.<br><span>Veja o todo.</span></h1>
+      <p class="hero-description">Uma pesquisa. Diferentes informações.<br class="mobile-break"> Tudo no mesmo lugar.</p>
+    </section>
+
+    <section class="search-section" id="pesquisa" aria-label="Pesquisar pessoas">
+      <form id="search-form" autocomplete="off">
+        <div class="search-box">
+          <svg class="search-icon" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.7" cy="10.7" r="6.9"/><path d="m16 16 4.3 4.3" stroke-linecap="round"/></svg>
+          <label class="sr-only" for="query">Nome, CPF, telefone ou endereço</label>
+          <input id="query" name="q" type="search" placeholder="Nome, CPF, telefone ou endereço" maxlength="250" autocomplete="off" spellcheck="false" enterkeyhint="search">
+          <span class="keyboard-hint" aria-hidden="true">↵</span>
+          <button id="search-button" class="button primary" type="submit"><span>Pesquisar</span><span class="button-spinner" hidden></span></button>
+        </div>
+        <div class="search-tools">
+          <button class="filter-toggle" id="filter-toggle" type="button" aria-expanded="false" aria-controls="filter-panel"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="currentColor" stroke="none"/><circle cx="15" cy="17" r="2.5" fill="currentColor" stroke="none"/></svg>Refinar pesquisa<span id="filter-count" class="count-badge" hidden>0</span></button>
+          <p id="search-tip" class="search-tip">Tente também partes do nome ou do endereço.</p>
+          <button id="clear-button" class="text-button" type="button" hidden>Limpar tudo</button>
+        </div>
+        <div id="filter-panel" class="filter-panel" hidden>
+          <div class="filter-heading"><div><h2>Uma busca mais precisa.</h2><p>Combine os campos que você já conhece.</p></div><span class="subtle-label">Todos os filtros são combinados</span></div>
+          <div class="filters-grid">
+            <label for="filter-documento">CPF ou CNPJ<input id="filter-documento" name="documento" type="text" inputmode="numeric" maxlength="24" placeholder="Com ou sem pontuação" autocomplete="off" spellcheck="false"></label>
+            <label for="filter-nome">Nome<input id="filter-nome" name="nome" type="text" maxlength="200" placeholder="Nome completo ou parte dele" autocomplete="off"></label>
+            <label for="filter-telefone">Telefone<input id="filter-telefone" name="telefone" type="tel" maxlength="32" placeholder="DDD e número" autocomplete="off"></label>
+            <label for="filter-cep">CEP<input id="filter-cep" name="cep" type="text" inputmode="numeric" maxlength="12" placeholder="Ex.: 70000-000" autocomplete="off"></label>
+            <label for="filter-uf">Estado<select id="filter-uf" name="uf"><option value="">Todos os estados</option><option>AC</option><option>AL</option><option>AP</option><option>AM</option><option>BA</option><option>CE</option><option>DF</option><option>ES</option><option>GO</option><option>MA</option><option>MT</option><option>MS</option><option>MG</option><option>PA</option><option>PB</option><option>PR</option><option>PE</option><option>PI</option><option>RJ</option><option>RN</option><option>RS</option><option>RO</option><option>RR</option><option>SC</option><option>SP</option><option>SE</option><option>TO</option></select></label>
+            <label for="filter-cidade">Cidade<input id="filter-cidade" name="cidade" type="text" maxlength="160" placeholder="Ex.: Brasília" autocomplete="off"></label>
+            <label for="filter-bairro">Bairro<input id="filter-bairro" name="bairro" type="text" maxlength="160" placeholder="Ex.: Asa Norte" autocomplete="off"></label>
+            <label for="filter-endereco">Endereço<input id="filter-endereco" name="endereco" type="text" maxlength="200" placeholder="Rua, avenida, quadra…" autocomplete="off"></label>
+          </div>
+        </div>
+      </form>
+      <div id="active-filters" class="active-filters" aria-label="Filtros aplicados" hidden></div>
+    </section>
+
+    <section class="results-section" aria-labelledby="results-title">
+      <div id="results-toolbar" class="results-toolbar" hidden>
+        <div><p class="eyebrow">SEU RESULTADO</p><h2 id="results-title">Pessoas encontradas</h2><p id="results-summary" class="results-summary"></p></div>
+        <button id="export-button" class="button secondary" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>Exportar</button>
+      </div>
+      <p id="live-status" class="sr-only" role="status" aria-live="polite"></p>
+      <div id="notice" class="notice" role="alert" hidden></div>
+      <div id="initial-state" class="initial-state">
+        <div class="empty-art" aria-hidden="true"><div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div><div class="art-node node-one"></div><div class="art-node node-two"></div><div class="art-core"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5" stroke-linecap="round"/></svg></div></div>
+        <h2>O próximo detalhe começa aqui.</h2>
+        <p>Encontre pessoas e explore as informações disponíveis.<br>Use os filtros para chegar mais perto do que procura.</p>
+        <div class="suggestions"><span>Experimente</span><button type="button" data-example="Asa Norte">Asa Norte</button><button type="button" data-example="Qd 12">Qd 12</button><button type="button" data-open-filter="documento">Um CPF</button></div>
+      </div>
+      <div id="loading-state" class="loading-state" hidden aria-label="Pesquisando" aria-busy="true"><div class="skeleton-card"><span></span><span></span><span></span></div><div class="skeleton-card"><span></span><span></span><span></span></div><div class="skeleton-card"><span></span><span></span><span></span></div></div>
+      <div id="empty-state" class="empty-state" hidden><div class="empty-symbol" aria-hidden="true">⌕</div><h2>Nenhuma correspondência por aqui.</h2><p>Tente menos filtros ou uma parte menor do nome ou do endereço.</p><button id="adjust-filters" type="button" class="button secondary">Ajustar pesquisa</button></div>
+      <div id="results-list" class="results-list"></div>
+      <div id="pagination" class="pagination" hidden><button id="previous-button" class="button secondary" type="button">Anterior</button><span id="page-label">Página 1</span><button id="next-button" class="button secondary" type="button">Próxima página</button></div>
+    </section>
+  </main>
+
+  <footer class="site-footer shell"><p>Acervo<span aria-hidden="true"> · </span>Mais contexto. Melhores conexões.</p><div id="service-state" class="service-state"><span class="service-dot" aria-hidden="true"></span><span id="service-label">Conectando à base</span></div></footer>
+
+  <dialog id="login-dialog" class="modal login-modal" aria-labelledby="login-title">
+    <form id="login-form" autocomplete="off">
+      <button class="close-button" type="button" data-close-dialog="login-dialog" aria-label="Fechar">×</button>
+      <div class="modal-icon" aria-hidden="true"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
+      <p class="eyebrow">ACESSO AO ACERVO</p><h2 id="login-title">Seu acesso começa aqui.</h2><p class="modal-description">Informe a chave de acesso fornecida pelo responsável pela base.</p>
+      <label for="access-key">Chave de acesso<input id="access-key" type="password" required maxlength="512" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+      <p id="login-error" class="form-error" role="alert" hidden></p>
+      <button id="login-submit" class="button primary full-width" type="submit">Entrar no Acervo</button>
+    </form>
+  </dialog>
+
+  <dialog id="export-dialog" class="modal export-modal" aria-labelledby="export-title">
+    <form id="export-form">
+      <button class="close-button" type="button" data-close-dialog="export-dialog" aria-label="Fechar">×</button>
+      <p class="eyebrow">LEVE AS INFORMAÇÕES COM VOCÊ</p><h2 id="export-title">Seu resultado, bem apresentado.</h2><p class="modal-description">Exporte as pessoas que correspondem à pesquisa atual. Cada arquivo preserva o contexto dos registros disponíveis.</p>
+      <fieldset class="format-options"><legend>Formato do arquivo</legend><label class="format-choice"><input type="radio" name="export-format" value="xlsx" checked><span class="format-glyph excel-glyph" aria-hidden="true">X</span><span><strong>Excel</strong><small>Planilha para organizar e analisar</small></span></label><label class="format-choice"><input type="radio" name="export-format" value="pdf"><span class="format-glyph pdf-glyph" aria-hidden="true">PDF</span><span><strong>PDF</strong><small>Relatório formatado para compartilhar</small></span></label></fieldset>
+      <label for="export-limit">Máximo de pessoas no arquivo<select id="export-limit"><option value="100">100 pessoas</option><option value="500" selected>500 pessoas</option><option value="1000">1.000 pessoas</option><option value="5000">5.000 pessoas</option><option value="10000">10.000 pessoas</option></select></label>
+      <p id="export-scope" class="export-scope">Até 500 pessoas do filtro atual, incluindo as informações disponíveis.</p><p id="export-error" class="form-error" role="alert" hidden></p>
+      <button id="export-submit" class="button primary full-width" type="submit">Baixar Excel</button>
+    </form>
+  </dialog>
+
+  <dialog id="person-dialog" class="person-dialog" aria-labelledby="person-title">
+    <div class="person-dialog-header"><p class="eyebrow">INFORMAÇÕES DISPONÍVEIS</p><button class="close-button" type="button" data-close-dialog="person-dialog" aria-label="Fechar detalhes">×</button></div>
+    <div id="person-content"></div>
+  </dialog>
+
+  <dialog id="about-dialog" class="modal about-modal" aria-labelledby="about-title"><button class="close-button" type="button" data-close-dialog="about-dialog" aria-label="Fechar">×</button><p class="eyebrow">SIMPLES DE PESQUISAR</p><h2 id="about-title">Mais de um jeito de encontrar.</h2><p>Pesquise um CPF, telefone, nome ou parte do endereço. Para ser mais específico, combine os campos em <strong>Refinar pesquisa</strong>.</p><p>Os resultados são agrupados por documento. Abra uma pessoa para explorar seus telefones, endereços e registros de auxílio disponíveis.</p><p class="about-note">As informações refletem os registros das fontes e podem ter datas diferentes. Um campo sem informação não confirma a ausência daquele dado.</p><button type="button" class="button primary" data-close-dialog="about-dialog">Entendi</button></dialog>
+
+  <noscript><div class="noscript-message">Ative o JavaScript do navegador para pesquisar no Acervo.</div></noscript>
+</body>
+</html>

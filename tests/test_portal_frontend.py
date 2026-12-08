@@ -1,0 +1,135 @@
+"""Exercise the actual portal boot script against IDs parsed from its HTML."""
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = ROOT / "leitor_dados" / "static"
+NODE = shutil.which("node")
+
+
+class _Ids(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = []
+
+    def handle_starttag(self, tag, attrs):
+        for key, value in attrs:
+            if key == "id" and value:
+                self.ids.append(value)
+
+
+HARNESS = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const [sourcePath, serializedIds, mode] = process.argv.slice(2);
+class Element {
+  constructor(id = '') {
+    this.id = id;
+    this.textContent = '';
+    this.className = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.value = '';
+    this.attributes = {};
+    this.listeners = {};
+    this.children = [];
+  }
+  addEventListener(name, callback) { (this.listeners[name] ||= []).push(callback); }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = [...children]; }
+  querySelector() { return new Element(); }
+  focus() {}
+}
+const elements = new Map(JSON.parse(serializedIds).map(id => [id, new Element(id)]));
+const missingIds = [];
+const fetchCalls = [];
+let people = [];
+const document = {
+  getElementById(id) {
+    const result = elements.get(id);
+    if (!result) missingIds.push(id);
+    return result || null;
+  },
+  querySelectorAll() { return []; },
+  createElement(tag) { return new Element(tag); },
+  createDocumentFragment() { return new Element('fragment'); },
+};
+const context = {
+  document, AbortController, URL, console,
+  setTimeout() { throw new Error('Ready status must not schedule polling.'); },
+  fetch: async (path, options) => {
+    fetchCalls.push({path, options});
+    if (path === '/api/portal/status') {
+      return {ok: true, json: async () => ({state: 'ready', auth_required: true, indexed_documents: 42})};
+    }
+    assert.equal(path, '/api/portal/search');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(JSON.parse(options.body).filters.q, 'Pessoa');
+    return {ok: true, json: async () => ({people, has_more: false, next_cursor: null})};
+  },
+};
+async function settle() {
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+}
+async function submit() {
+  const handlers = elements.get('search-form').listeners.submit;
+  assert.ok(handlers && handlers.length, 'The real search form should have a submit listener.');
+  handlers.forEach(handler => handler({preventDefault() {}}));
+  await settle();
+}
+(async () => {
+  vm.runInNewContext(fs.readFileSync(sourcePath, 'utf8'), context, {filename: sourcePath});
+  await settle();
+  assert.deepEqual(missingIds, [], 'All IDs used during boot must exist in the actual HTML.');
+  assert.match(elements.get('service-label').textContent, /^Base disponível/);
+  assert.match(elements.get('service-label').textContent, /42 documentos/);
+  assert.match(elements.get('service-state').className, /ready/);
+  assert.equal(elements.get('session-label').textContent, 'Entrar');
+  assert.deepEqual(fetchCalls.map(call => call.path), ['/api/portal/status'], 'Boot must not list people automatically.');
+  if (mode === 'search') {
+    elements.get('query').value = 'Pessoa';
+    people = [{documento: '00000000001', nome: 'Pessoa de Teste', telefones: [], enderecos: [], auxilios: []}];
+    await submit();
+    assert.equal(elements.get('live-status').textContent, '1 pessoa nesta página.');
+    assert.equal(elements.get('results-title').textContent, 'Pessoa encontrada');
+    people = [...people, {...people[0], documento: '00000000002'}];
+    await submit();
+    assert.equal(elements.get('live-status').textContent, '2 pessoas nesta página.');
+    assert.equal(elements.get('results-title').textContent, 'Pessoas encontradas');
+    assert.equal(elements.get('next-button').disabled, true);
+    assert.equal(elements.get('previous-button').disabled, true);
+    assert.deepEqual(missingIds, []);
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+@unittest.skipUnless(NODE, "Node.js não está disponível para executar o JavaScript do portal.")
+class PortalFrontendTests(unittest.TestCase):
+    def run_frontend(self, mode):
+        parser = _Ids()
+        parser.feed((STATIC / "portal.html").read_text(encoding="utf-8"))
+        result = subprocess.run(
+            [NODE, "-", str(STATIC / "portal.js"), json.dumps(parser.ids), mode],
+            input=HARNESS, capture_output=True, text=True, encoding="utf-8", timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_boot_uses_real_html_ids_and_refreshes_service_status(self):
+        self.run_frontend("boot")
+
+    def test_search_reports_singular_and_plural_without_counting_the_whole_filter(self):
+        self.run_frontend("search")
+
+
+if __name__ == "__main__":
+    unittest.main()
