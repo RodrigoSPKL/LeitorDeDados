@@ -1,0 +1,109 @@
+# Extrair arquivos recursivamente e reunir os resultados na raiz
+
+`scripts/extrair_achatar.py` prepara uma pasta de dados que contém arquivos compactados e subpastas. Ele extrai os compactados encontrados, continua pelos compactados que aparecerem dentro das extrações e reúne os arquivos finais na pasta inicial. Os arquivos compactados originais são guardados em `backup`.
+
+Este fluxo não importa registros para SQLite. O código do projeto deve continuar separado da pasta dos dados.
+
+## Executar no Linux
+
+Atualize o projeto e instale os descompactadores:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+
+git -C "$PROJETO" pull --ff-only &&
+sudo apt-get install -y unar unrar 7zip
+```
+
+O pacote `unar` fornece o `lsar`, usado para conferir os RARs; a extração usa `unrar`. Arquivos 7z usam `7zz` ou `7z`, conforme a ferramenta disponível. ZIP e TAR também são atendidos pelo fluxo.
+
+Para manter o trabalho ativo depois de desconectar o SSH, abra uma sessão `tmux` antes de iniciar. Se necessário, instale-a com `sudo apt-get install -y tmux`:
+
+```bash
+tmux new -s personas
+```
+
+Dentro da sessão, execute:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+PASTA="/run/media/rodrigo/12TB/Personas"
+
+df -h "$PASTA"
+
+python3 "$PROJETO/scripts/extrair_achatar.py" \
+  --folder "$PASTA" \
+  --max-depth 32
+```
+
+O caminho acima é a pasta inicial de onde todos os resultados serão reunidos. Use-o mesmo quando o terminal estiver em outra pasta. Para se desconectar do `tmux` mantendo a execução, pressione `Ctrl+B`, solte e pressione `D`. Para voltar: `tmux attach -t personas`.
+
+## Resultado esperado
+
+Após uma execução concluída, a raiz de `Personas` contém os arquivos finais e somente uma pasta: `backup`. Por exemplo:
+
+```text
+antes:
+Personas/
+  lote.zip
+  outra-pasta/
+    registros.csv
+
+conteúdo de lote.zip:
+  pasta-x/
+    pasta-y/
+      contatos.7z
+
+conteúdo de contatos.7z:
+  dados/
+    telefones.csv
+
+depois:
+Personas/
+  registros.csv
+  telefones.csv
+  backup/
+    ... compactados originais e controle da execução ...
+```
+
+O programa conserva os compactados de todos os níveis, incluindo o `contatos.7z` que estava dentro do ZIP. Um conjunto dividido em partes é tratado como um conjunto: as partes identificadas precisam estar presentes e são guardadas juntas, com seus nomes preservados. A simples presença de uma parte com número alto não significa que ela seja um arquivo independente.
+
+Planilhas XLSX e outros documentos que usam ZIP internamente permanecem como arquivos finais inteiros. Eles não são desmontados em XML. Esse comando reúne os arquivos; a importação dos registros para o banco é uma etapa separada.
+
+As pastas intermediárias só são removidas quando estão vazias. Arquivos normais já existentes na raiz continuam presentes. Quando arquivos de pastas diferentes têm o mesmo nome, um sufixo determinístico derivado do SHA-256 do caminho lógico de origem evita sobrescrever o arquivo anterior; a correspondência fica registrada no controle da operação. Arquivos com conteúdo igual também são preservados: esse fluxo não deduplica os dados por conteúdo. Não é necessário renomear manualmente para `(2)`, `(3)` ou substituir arquivos.
+
+O controle da operação fica em `backup/extrair-achatar/`:
+
+| Caminho relativo | Conteúdo |
+| --- | --- |
+| `estado.sqlite` | Registro persistente das etapas, arquivos e destinos usados para retomar |
+| `relatorio.json` | Último relatório da operação |
+| `compactados/ID/` | Compactados originais; volumes de um mesmo conjunto ficam juntos |
+| `logs/ID.log` | Saída do descompactador para aquele conjunto |
+| `pendentes/ID/` | Área de trabalho de um conjunto ainda em processamento |
+| `tentativas/` | Extrações interrompidas preservadas para diagnóstico |
+| `lock` | Reserva do sistema operacional, liberada quando o processo termina |
+
+## Conferência, falhas e retomada
+
+A extração acontece em uma área de trabalho separada. Os membros e os arquivos extraídos são conferidos, os compactados aninhados são processados e os arquivos finais são publicados antes de guardar o conjunto original em `backup`. O programa não executa os arquivos encontrados dentro dos compactados. O conteúdo já guardado em `backup` fica fora da descoberta de novas entradas.
+
+É necessário espaço livre para o conteúdo descompactado e para a área de trabalho. Mover os compactados para `backup` não reduz o espaço ocupado por eles. O tamanho declarado pelo compactado ajuda na conferência inicial, mas não reserva espaço no disco.
+
+Arquivos corrompidos, protegidos por senha ou com partes ausentes podem impedir a conclusão. Nesses casos, o compactado de origem permanece disponível e o trabalho parcial é preservado para diagnóstico. A regra de deixar apenas arquivos e `backup` na raiz vale para a execução concluída; uma falha pode deixar a organização incompleta, com as subpastas que ainda contêm originais.
+
+Se interromper a execução, mantenha o conteúdo de `backup`, os registros de controle e as extrações pendentes. Repita o mesmo comando para retomar: o estado persistido identifica os arquivos já publicados e evita criar novas cópias ou novos sufixos a cada tentativa. Não apague pastas parciais, o `estado.sqlite` ou volumes enquanto o programa estiver trabalhando, nem execute duas cópias para a mesma pasta.
+
+Para ver o relatório depois da execução:
+
+```bash
+cat "/run/media/rodrigo/12TB/Personas/backup/extrair-achatar/relatorio.json"
+```
+
+Quando um log for indicado, acompanhe-o em outro terminal com `tail -f "CAMINHO_DO_LOG"`. O relatório e os logs podem conter os nomes dos arquivos do acervo e devem permanecer junto dos dados, fora do repositório público.
+
+`--max-depth 32` limita o aninhamento de compactados; não limita a quantidade de subpastas normais de cada arquivo. Ao atingir o limite, o programa preserva o que falta processar e informa o problema. O comando não promete concluir um compactado danificado ou incompleto.
+
+## Ferramentas
+
+Referências oficiais: [lsar e suas opções no Ubuntu](https://manpages.ubuntu.com/manpages/resolute/man1/lsar.1.html), [7zz no Ubuntu](https://manpages.ubuntu.com/manpages/resolute/man1/7zz.1.html).

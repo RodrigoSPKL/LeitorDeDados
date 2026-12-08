@@ -39,6 +39,8 @@ Para transformar CSV, TXT com texto livre por linha, planilhas XLSX e bancos SQL
 
 Para apenas descompactar RARs e mover os compactados concluídos para `backup`, sem importar para o banco, usar o [script de extração e backup](docs/descompactar-rars.md). Ele também trata os conjuntos multipartes identificados pelo descompactador.
 
+Para extrair ZIP, RAR, 7z e TAR recursivamente, guardar os compactados em `backup` e reunir os arquivos finais na raiz da pasta, use a [extração com organização da raiz](docs/extrair-achatar.md). Ela trata compactados aninhados e conflitos de nomes, sem sobrescrever os arquivos existentes.
+
 Para preservar uma extração completa e limpar apenas as tentativas parciais `.rar-pending-*`, usar a [limpeza de parciais](docs/limpeza-parciais.md). O padrão mostra uma prévia; há opções de quarentena e exclusão permanente. Arquivos com `(2)` no nome são preservados.
 
 Para apagar o conteúdo da pasta de dados, preservar `backup` e reconstruir as extrações com UnRAR, usar o [reset completo de extração](docs/refazer-extracao.md). O comando exige um caminho explícito e `--apply`, testa os RARs antes de apagar e evita repetir conjuntos compactados idênticos.
