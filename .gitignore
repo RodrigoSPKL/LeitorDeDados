@@ -57,6 +57,9 @@ backup/
 !requirements.lock.txt
 !requirements-excel.txt
 !requirements-portal.txt
+!requirements-acervo.txt
+SALVOS/
+.importar-acervo.lock
 
 # Somente os exemplos fictícios versionados são permitidos.
 !examples/registros.csv

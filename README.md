@@ -37,6 +37,8 @@ Para criar um arquivo independente só com os registros do DF no formato de 16 c
 
 Para transformar CSV, TXT com texto livre por linha, planilhas XLSX e bancos SQLite em **um SQLite com o nome da pasta atual**, deduplicando pelo SHA-256 de todos os campos, use o [consolidador SQLite](docs/consolidar-sqlite.md). Ele ignora `backup`; a opção `--apagar-fontes` remove as fontes e subpastas somente após a importação e verificação completas. XLSX exige instalar as dependências opcionais do manual. Esse fluxo é independente do catálogo e da API abaixo.
 
+Para reunir CSV/TXT, DBF, Access, Excel, SQLite e os demais arquivos em **um banco por ID, preservando todas as repetições**, use o [importador do acervo](docs/importar-acervo.md). Ele confirma lotes com checkpoint, conserva textos e anexos binários e move as fontes completas para uma pasta `SALVOS` após conferir o banco. Compactados pendentes e fontes com erro continuam preservados na origem.
+
 Para apenas descompactar RARs e mover os compactados concluídos para `backup`, sem importar para o banco, usar o [script de extração e backup](docs/descompactar-rars.md). Ele também trata os conjuntos multipartes identificados pelo descompactador.
 
 Para extrair ZIP, RAR, 7z e TAR recursivamente, guardar os compactados em `backup` e reunir os arquivos finais na raiz da pasta, use a [extração com organização da raiz](docs/extrair-achatar.md). Ela trata compactados aninhados e conflitos de nomes, sem sobrescrever os arquivos existentes.
