@@ -12,8 +12,8 @@ Mantenha o projeto fora da pasta de dados:
 PROJETO="$HOME/LeitorDeDados-linux"
 git -C "$PROJETO" pull --ff-only &&
 sudo apt-get install -y python3-venv mdbtools tmux &&
-python3 -m venv "$PROJETO/.venv" &&
-"$PROJETO/.venv/bin/python" -m pip install -r "$PROJETO/requirements-acervo.txt"
+python3 -m venv "$PROJETO/.venv-acervo" &&
+"$PROJETO/.venv-acervo/bin/python" -m pip install -r "$PROJETO/requirements-acervo.txt"
 ```
 
 Para uma sessão que continue após desconectar o SSH:
@@ -26,7 +26,7 @@ Dentro dela, execute:
 
 ```bash
 PROJETO="$HOME/LeitorDeDados-linux"
-"$PROJETO/.venv/bin/python" "$PROJETO/scripts/importar_acervo.py" \
+"$PROJETO/.venv-acervo/bin/python" -X faulthandler "$PROJETO/scripts/importar_acervo.py" \
   --folder "/run/media/rodrigo/12TB/Personas" \
   --encoding auto \
   --cache-mib 4096 \
@@ -35,6 +35,8 @@ PROJETO="$HOME/LeitorDeDados-linux"
 ```
 
 Os 4 GiB de cache acima são adequados ao computador com aproximadamente 32 GiB de RAM usado neste projeto. O padrão do script é 1 GiB. O processo também usa memória para o lote, decodificação e leitores de planilhas. `Ctrl+B`, solte e `D` desconecta do tmux; `tmux attach -t importar-personas` retorna.
+
+O ambiente `.venv-acervo` é dedicado a este comando e não precisa dos módulos opcionais do portal. Trocar apenas o interpretador por esse ambiente não altera os registros ou os checkpoints do SQLite.
 
 Sem `--folder`, o programa usa a pasta atual. `--manter-fontes` importa e verifica sem mover os arquivos; repetir depois sem essa opção move as fontes já carregadas. Todas as execuções devem usar a mesma codificação e pasta. Não execute o extrator ou outro escritor sobre as fontes ou o banco durante a importação.
 
@@ -85,6 +87,12 @@ Reprodução: `python3 scripts/benchmark_leitores_acervo.py --rows 100000 --batc
 `backup` e `SALVOS` da raiz ficam fora do inventário, inclusive com caixa diferente. A mudança dos arquivos usa o mesmo dispositivo e não sobrescreve destinos. Nomes iguais recebem sufixo determinístico; `fontes.caminho` e `fontes.destino` registram a correspondência. O destino é persistido antes do rename, os diretórios são sincronizados e a conclusão é registrada depois. A retomada reconhece um arquivo já renomeado antes da queda. Somente diretórios originais que estejam vazios são removidos; o backup permanece intacto.
 
 O banco fica em seu nome definitivo durante a carga. O estado está em `configuracao`; `partial` significa que existem fontes com erro ou compactados pendentes. Uma fonte com erro não impede a carga dos demais arquivos. Somente fontes integralmente carregadas podem ir para `SALVOS`, e um memo DBF não é retirado da origem enquanto seu DBF estiver incompleto. Preserve o SQLite, o journal, os arquivos restantes e `SALVOS` ao interromper. Para retomar, repita o comando. Não há exclusão recursiva de fontes.
+
+### Falha nativa durante XLSX
+
+O leitor XLSX deste importador roda em um processo filho, com o mesmo Python do comando e sem acesso ao banco de saída. Ele envia registros em JSON com tamanho limitado; não usa pickle. O processo principal confirma os lotes e só considera a planilha completa após a saída limpa do filho. Uma queda nativa, frame incompleto ou código de erro mantém a planilha na origem e registra os detalhes, permitindo continuar as outras fontes. Um prefixo já confirmado retoma pelo mesmo ordinal. CSV/TXT continuam no leitor direto com checkpoints por lote.
+
+O `faulthandler` fica habilitado no comando e no leitor filho para registrar rastreamentos técnicos em novas quedas. Ele não captura valores das células. As proteções XML existentes continuam obrigatórias. Isolar o leitor contém a falha; não prova a causa de um `Segmentation fault` do Python e não corrige um defeito nativo que aconteça no processo principal. Ler dez registros com sucesso comprova apenas aquele prefixo do arquivo. O ambiente dedicado reduz a influência de extensões opcionais, sem remover pacotes do ambiente anterior.
 
 Exemplos no SQLite em modo somente leitura:
 

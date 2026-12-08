@@ -1,0 +1,63 @@
+"""Read one XLSX in a child process; stdout is a bounded JSON frame protocol."""
+from contextlib import closing
+import json
+from pathlib import Path
+import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+MAX_REQUEST_BYTES = 64 * 1024
+MAX_FRAME_BYTES = 32 * 1024**2
+
+
+def _disable_core_dump():
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
+def _frame(record):
+    if record.conteudo is not None:
+        raise ValueError("XLSX worker does not transport binary attachments")
+    value = {"tabela": record.tabela, "tipo": record.tipo, "dados": record.dados,
+             "conteudo": None, "checkpoint": record.checkpoint}
+    payload = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if not 0 < len(payload) <= MAX_FRAME_BYTES:
+        raise ValueError("XLSX worker frame exceeds its limit")
+    sys.stdout.buffer.write(struct.pack(">I", len(payload)))
+    sys.stdout.buffer.write(payload)
+    sys.stdout.buffer.flush()
+
+
+def main():
+    _disable_core_dump()
+    try:
+        raw = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)
+        if not raw or len(raw) > MAX_REQUEST_BYTES:
+            raise ValueError("Invalid worker request size")
+        request = json.loads(raw)
+        if (not isinstance(request, dict) or set(request) != {"path", "kind", "encoding", "checkpoint"}
+                or request["kind"] != "xlsx" or not isinstance(request["path"], str)
+                or not Path(request["path"]).is_absolute()
+                or not isinstance(request["encoding"], str) or not request["encoding"]
+                or request["checkpoint"] is not None and not isinstance(request["checkpoint"], dict)):
+            raise ValueError("Invalid worker request")
+        from leitor_dados.acervo_readers import read_source
+        with closing(read_source(Path(request["path"]), kind="xlsx", encoding=request["encoding"],
+                                 checkpoint=request["checkpoint"])) as records:
+            for record in records:
+                _frame(record)
+        return 0
+    except Exception as error:
+        # Do not print exception args or source cell contents. Native crashes are
+        # described by -X faulthandler on stderr, which never carries the protocol.
+        print(json.dumps({"worker_error": type(error).__name__}), file=sys.stderr, flush=True)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,5 +1,6 @@
 """Build one append-only SQLite and move verified sources into SALVOS."""
 import argparse
+import faulthandler
 from pathlib import Path
 import sqlite3
 import sys
@@ -11,6 +12,11 @@ from scripts.importar_contatos import _ConsoleProgress
 
 
 def main(argv=None):
+    if not faulthandler.is_enabled():
+        try:
+            faulthandler.enable(all_threads=True)
+        except (OSError, ValueError, RuntimeError):
+            pass  # Some embedded callers do not supply a real stderr descriptor.
     parser = argparse.ArgumentParser(description=(
         "Todos os registros em um SQLite com IDs, sem deduplicacao; fontes conferidas vao para SALVOS."))
     parser.add_argument("--folder", type=Path, default=Path.cwd(), help="Pasta dos dados; padrao: pasta atual.")

@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-acervo/
 .env*
 !.env.example
 data/
