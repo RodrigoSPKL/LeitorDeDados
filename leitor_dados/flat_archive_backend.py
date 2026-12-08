@@ -311,7 +311,7 @@ def discover_sets(root, exclude_paths=()):
     return sorted(result, key=lambda item: item.archive.as_posix())
 
 
-def _member_name(value, is_dir=False):
+def _member_name(value, is_dir=False, *, allow_directory_suffixes=False):
     if not isinstance(value, str) or not value:
         raise ArchiveBackendError("Nome de membro invalido ou muito longo.")
     try:
@@ -332,22 +332,26 @@ def _member_name(value, is_dir=False):
     parts = value.split("/")
     if value.startswith("/") or any(part in ("", ".", "..") or ":" in part for part in parts):
         raise ArchiveBackendError("Caminho absoluto ou travessia recusada no arquivo compactado.")
-    if any(part.endswith((" ", ".")) for part in parts):
+    ambiguous = [index for index, part in enumerate(parts) if part.endswith((" ", "."))]
+    if ambiguous and (not allow_directory_suffixes or not is_dir and len(parts) - 1 in ambiguous):
         raise ArchiveBackendError("Nome ambiguo terminando em ponto ou espaco foi recusado.",
                                   details={"reason": "ambiguous_member_name", "member": value})
-    if any(re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part, re.I) for part in parts):
+    if any(not parts[index].rstrip(" .") for index in ambiguous):
+        raise ArchiveBackendError("Componente de pasta vazio ou ambiguo foi recusado.")
+    device_names = (part.rstrip(" .") if allow_directory_suffixes else part for part in parts)
+    if any(re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part, re.I) for part in device_names):
         raise ArchiveBackendError("Nome reservado de dispositivo foi recusado.")
     return "/".join(parts)
 
 
-def _validate_members(raw):
+def _validate_members(raw, *, allow_directory_suffixes=False):
     members, explicit, paths = [], set(), {}
     for index, member in enumerate(raw):
         if index >= MAX_MEMBERS:
             raise ArchiveBackendError("O conjunto excede o limite de 100 mil membros.")
         if type(member.is_dir) is not bool or type(member.size) is not int or member.size < 0:
             raise ArchiveBackendError("Tipo ou tamanho de membro invalido.")
-        name = _member_name(member.name, member.is_dir)
+        name = _member_name(member.name, member.is_dir, allow_directory_suffixes=allow_directory_suffixes)
         if name is None:
             continue
         key = unicodedata.normalize("NFC", name).casefold()
@@ -364,6 +368,33 @@ def _validate_members(raw):
         explicit.add(key)
         members.append(ArchiveMember(name, member.is_dir, 0 if member.is_dir else member.size))
     return tuple(members)
+
+
+def _rar_output_members(raw):
+    """Use one native flat extraction only for incompatible directory names.
+
+    Validate every original path before discarding its directories, then reject
+    any collision between final basenames. File names are never sanitized or
+    skipped. This avoids creating trailing-space directories on exFAT without
+    repeating a solid archive's decompression once per member.
+    """
+    try:
+        return _validate_members(raw), "unrar"
+    except ArchiveBackendError as error:
+        if error.details.get("reason") != "ambiguous_member_name":
+            raise
+    originals = _validate_members(raw, allow_directory_suffixes=True)
+    files = [ArchiveMember(member.name.rsplit("/", 1)[-1], False, member.size)
+             for member in originals if not member.is_dir]
+    if not files:
+        raise ArchiveBackendError("RAR com pastas incompativeis e sem arquivos regulares; original preservado.",
+                                  details={"reason": "no_regular_files"})
+    try:
+        flattened = _validate_members(files)
+    except ArchiveBackendError as error:
+        raise ArchiveBackendError("A extracao plana do RAR teria nomes finais repetidos; original preservado.",
+                                  details={"reason": "flat_member_collision"}) from error
+    return flattened, "unrar-flat"
 
 
 def _zip_members(archive):
@@ -539,15 +570,30 @@ def _seven_members(item, *, log_path=None):
     if len(entries) > MAX_MEMBERS:
         raise ArchiveBackendError("O conjunto excede o limite de membros.")
     members = []
+
+    def refused(entry, message, reason, flag):
+        details = {"reason": reason, "flag": flag}
+        name = entry.get("Path")
+        if (isinstance(name, str) and 0 < len(name.encode("utf-8")) <= 4096
+                and not any(ord(char) < 32 or ord(char) == 127 for char in name)):
+            details["member"] = name
+        return ArchiveBackendError(message, details=details)
+
     for entry in entries:
-        if any(value for key, value in entry.items() if "link" in key.casefold()):
-            raise ArchiveBackendError("7z contem link; conjunto recusado.")
-        if any(entry.get(key) == "+" for key in ("Encrypted", "Anti", "Alternate Stream")):
-            raise ArchiveBackendError("7z contem senha, item especial ou fluxo alternativo.")
+        link = next((key for key, value in entry.items() if value and "link" in key.casefold()), None)
+        if link is not None:
+            flag = link if link in ("Symbolic Link", "Hard Link", "Link", "Links", "Copy Link") else "link_property"
+            raise refused(entry, "7z contem link; conjunto recusado.", "link_member", flag)
+        for flag, reason, message in (
+                ("Encrypted", "encrypted_member", "7z contem membro protegido por senha; originais preservados."),
+                ("Anti", "anti_item", "7z contem item de exclusao (Anti); conjunto recusado."),
+                ("Alternate Stream", "alternate_stream", "7z contem fluxo alternativo; conjunto recusado.")):
+            if entry.get(flag) == "+":
+                raise refused(entry, message, reason, flag)
         attributes = entry.get("Attributes", "")
         unix = re.search(r"(?:^|\s)([bcpdls-])[rwxstST-]{9}(?:\s|$)", attributes)
         if unix and unix[1] not in ("d", "-"):
-            raise ArchiveBackendError("7z contem arquivo especial.")
+            raise refused(entry, "7z contem arquivo especial.", "special_member", "Attributes")
         directory = entry.get("Folder") == "+" or attributes.startswith("D") or bool(unix and unix[1] == "d")
         try:
             size = 0 if directory else int(entry["Size"])
@@ -600,7 +646,7 @@ def _inspect_set(item, *, log_path=None):
         members, backend = _tar_members(item.archive), "tar"
     elif item.kind == "rar":
         members, tool = _rar_members(item, log_path=log_path)
-        backend = "unrar"
+        members, backend = _rar_output_members(members)
     elif item.kind in ("7z", "split", "zip-split"):
         members, tool = _seven_members(item, log_path=log_path)
         backend = "7zip"
@@ -774,8 +820,9 @@ def extract_set(manifest, destination, log_path):
                 with _compressed_open(manifest.archive, manifest.backend) as stream:
                     _copy(stream, _output_file(destination, member), member.size)
             else:
-                if manifest.backend == "unrar":
-                    command = [manifest.tool, "x", "-cfg-", "-o-", "-p-", str(manifest.archive), str(destination) + os.sep]
+                if manifest.backend in ("unrar", "unrar-flat"):
+                    operation = "e" if manifest.backend == "unrar-flat" else "x"
+                    command = [manifest.tool, operation, "-cfg-", "-o-", "-p-", str(manifest.archive), str(destination) + os.sep]
                     environment = {key: value for key, value in os.environ.items() if key != "RAR"}
                 elif manifest.backend == "7zip":
                     command = [manifest.tool, "x", "-y", "-aoa", "-sccUTF-8", "-spd", "-p-", "-o" + str(destination), "--", str(manifest.archive)]
@@ -789,7 +836,7 @@ def extract_set(manifest, destination, log_path):
             log.write(b"\nExtraction finished; validating listed output.\n")
             log.flush()
             os.fsync(log.fileno())
-        _verify_output(manifest, destination, sync_files=manifest.backend in ("unrar", "7zip"))
+        _verify_output(manifest, destination, sync_files=manifest.backend in ("unrar", "unrar-flat", "7zip"))
         if any(_signature(path) != signature for path, signature in signatures.items()):
             raise ArchiveBackendError("Um volume mudou durante a extracao; saida nao publicada.")
     except ArchiveBackendError as error:
