@@ -4,7 +4,7 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 
 ## Verificações realizadas
 
-**582 testes automatizados foram executados: 576 passaram e 6 foram ignorados** no Windows: quatro exigem links simbólicos indisponíveis neste ambiente e dois exigem SIGSEGV POSIX. Também foram executadas as verificações por CLI e HTTP abaixo.
+**600 testes automatizados foram executados: 594 passaram e 6 foram ignorados** no Windows: quatro exigem links simbólicos indisponíveis neste ambiente e dois exigem SIGSEGV POSIX. Também foram executadas as verificações por CLI e HTTP abaixo.
 
 - Testes automatizados de importação CSV/JSONL, normalização, zeros iniciais, lotes, fontes mistas, falhas e publicação de versões.
 - Testes de descoberta e extração recursiva ZIP, ZIP64 e TAR com gzip/bzip2/xz; cache, diretórios aninhados, preservação dos originais, limites de expansão, metadados e caminhos inválidos.
@@ -49,6 +49,10 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 A inspeção visual da interface original do catálogo não foi concluída: a ferramenta de automação interrompeu a execução porque não conseguiu confirmar o endereço atual do navegador com segurança. Isso não afetou os testes HTTP ou as operações SQLite. O novo portal independente foi posteriormente inspecionado no Chrome, conforme descrito acima.
 
 ## Repetir os testes
+
+Reconstrução com saída externa: nove regressões conferem o banco canônico danificado e seus sidecars preservados byte a byte e excluídos da entrada, IDs e ocorrências duplicadas mantidos, retomada após saída real do processo, bloqueios da origem e da saída, recusa de destinos indevidos e execução real da CLI. Outras nove regressões conferem a leitura integral dos Excel incompletos sem gravar no banco: uma árvore `registros` fictícia realmente corrompida não é consultada; células, nomes e rastreamentos privados não aparecem no resultado. Assinaturas alteradas, caminhos externos, pastas reservadas, falta de conclusão, WAL e sidecars são recusados. Os 18 testes passaram também no Linux/WSL com Python 3.12.16.
+
+Runtime independente para o diagnóstico: CPython 3.12.16 gerenciado por uv foi instalado em ambiente separado, com as dependências do acervo, e passou em 70 testes anteriores de importação e leitores. Uma planilha fictícia com 20 mil strings únicas em `sharedStrings.xml` foi percorrida integralmente em 3.12.16 e 3.14.7, com contagens e hashes iguais e fonte intacta. A falha remota não foi reproduzida. Os endereços do rastreamento 3.14.7 foram resolvidos no binário gerenciado correspondente como `visit_decref`, `element_gc_traverse` e `gc_collect_main`: isso localiza a queda no GC de ElementTree, sem determinar sua causa. O teste das fontes reais no servidor continua necessário antes de reconstruir o acervo; o sucesso sintético não certifica arquivos, memória ou armazenamento remotos.
 
 Diagnóstico de integridade: sete regressões adicionais passaram no Windows e Linux/WSL com Python 3.14.7. Uma página de árvore de um SQLite fictício foi realmente corrompida; o verificador conservou a mensagem, bloqueou todos os movimentos e manteve os bytes do banco e das fontes. O primeiro erro basta para bloquear a aprovação; o resultado é lido incrementalmente, sem perder a evidência quando há código SQLite adicional. Falha do próprio relatório também não mascara a causa. O diagnóstico padrão inspeciona somente as três tabelas de controle e os contadores, sem varrer `registros`; controles válidos não certificam uma árvore de registros corrompida. Fonte em WAL ou com qualquer sidecar é recusada antes de abrir SQL, sem remover arquivos. Smoke adicional confirmou o hash do banco inalterado, ausência de novos sidecars e relatório JSON coerente. Nenhuma causa foi atribuída à falha real sem seu diagnóstico.
 

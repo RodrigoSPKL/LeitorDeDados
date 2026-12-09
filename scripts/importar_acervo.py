@@ -21,6 +21,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=(
         "Todos os registros em um SQLite com IDs, sem deduplicacao; fontes conferidas vao para SALVOS."))
     parser.add_argument("--folder", type=Path, default=Path.cwd(), help="Pasta dos dados; padrao: pasta atual.")
+    parser.add_argument("--database", type=Path,
+                        help="Saida alternativa fora da pasta dos dados; o diretorio externo deve existir.")
     parser.add_argument("--batch-size", type=int, default=50000, help="Registros por lote (padrao 50000).")
     parser.add_argument("--batch-mib", type=int, default=64, help="Limite de payload por lote em MiB (padrao 64).")
     parser.add_argument("--cache-mib", type=int, default=1024, help="Cache SQLite em MiB (padrao 1024).")
@@ -29,7 +31,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         with _ConsoleProgress() as progress:
-            report = import_archive(args.folder, batch_size=args.batch_size, batch_mib=args.batch_mib,
+            report = import_archive(args.folder, database=args.database,
+                                    batch_size=args.batch_size, batch_mib=args.batch_mib,
                                     cache_mib=args.cache_mib, encoding=args.encoding,
                                     move_sources=not args.manter_fontes, progress=progress)
         return 0 if report["status"] == "complete" else 1

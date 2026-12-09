@@ -1,7 +1,7 @@
 """Append heterogeneous local records to one SQLite, then archive intact sources."""
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import codecs
 import errno
 import hashlib
@@ -125,7 +125,7 @@ def _open_database(path, root, *, cache_mib, encoding):
                 connection.execute("CREATE TABLE lotes(id INTEGER PRIMARY KEY,fonte_id INTEGER NOT NULL,"
                                    "primeiro_id INTEGER NOT NULL,ultimo_id INTEGER NOT NULL,linhas INTEGER NOT NULL,"
                                    "checkpoint TEXT NOT NULL)")
-            _sync_directory(root)
+            _sync_directory(path.parent)
         settings = dict(connection.execute("SELECT chave,valor FROM configuracao"))
         if settings.get("formato") != "1" or settings.get("raiz") != str(root):
             raise AcervoImportError("Banco existente pertence a outra pasta ou versao.")
@@ -184,8 +184,12 @@ class _Importer:
             if not self.salvos.is_dir() or self.salvos.stat().st_dev != self.root.stat().st_dev:
                 raise AcervoImportError("SALVOS precisa ser uma pasta real no mesmo dispositivo.")
             self.reserved.update(_key(path.name) for path in self.salvos.iterdir())
-        excluded = {self.database, self.root / LOCK_NAME, self.salvos, reserved["backup"]}
-        excluded.update(Path(str(self.database) + ending) for ending in ("-journal", "-wal", "-shm"))
+        canonical = self.root / (self.root.name + ".sqlite")
+        excluded = {self.database, canonical, self.root / LOCK_NAME, self.salvos, reserved["backup"]}
+        # A separate output rebuilds from original files, never from the old
+        # canonical database or its transaction/recovery files.
+        for database in (self.database, canonical):
+            excluded.update(Path(str(database) + ending) for ending in ("-journal", "-wal", "-shm"))
         self.reserved.update(_key(Path(row[0]).name) for row in self.connection.execute(
             "SELECT destino FROM fontes WHERE destino IS NOT NULL"))
         def walk_error(error):
@@ -484,7 +488,7 @@ class _Importer:
         return report
 
 
-def import_archive(folder, *, batch_size=50000, batch_mib=64, cache_mib=1024,
+def import_archive(folder, *, database=None, batch_size=50000, batch_mib=64, cache_mib=1024,
                    encoding="auto", progress=None, move_sources=True):
     if type(batch_size) is not int or not 1 <= batch_size <= 1_000_000:
         raise AcervoImportError("batch-size precisa estar entre 1 e 1000000.")
@@ -503,8 +507,16 @@ def import_archive(folder, *, batch_size=50000, batch_mib=64, cache_mib=1024,
     if (not root.is_dir() or root == Path(root.anchor) or root == Path.home().resolve()
             or (root / ".git").exists() or root.name.casefold() in ("backup", "salvos")):
         raise AcervoImportError("Escolha uma pasta de dados real, fora da raiz, home e repositorio.")
-    database = root / (root.name + ".sqlite")
-    with _lock(root / LOCK_NAME):
+    canonical = root / (root.name + ".sqlite")
+    database = canonical if database is None else _real(database)
+    if database != canonical and database.is_relative_to(root):
+        raise AcervoImportError("A saida alternativa precisa ficar fora da pasta dos dados e suas subpastas.")
+    if not _real(database.parent).is_dir():
+        raise AcervoImportError("Crie primeiro a pasta externa que recebera o banco; nenhuma fonte foi alterada.")
+    with ExitStack() as locks:
+        locks.enter_context(_lock(root / LOCK_NAME))
+        if database != canonical:
+            locks.enter_context(_lock(database.parent / LOCK_NAME))
         with closing(_open_database(database, root, cache_mib=cache_mib, encoding=encoding)) as connection:
             importer = _Importer(root, database, connection, encoding=encoding, batch_size=batch_size,
                                  batch_mib=batch_mib, progress=progress)

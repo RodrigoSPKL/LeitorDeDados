@@ -109,6 +109,22 @@ git -C "$PROJETO" pull --ff-only &&
 
 Depois execute o mesmo comando de importação com `"$PROJETO/.venv-acervo-3147/bin/python" -X faulthandler`. A instalação `--no-bin` não cria um novo `python3` no PATH. Preserve o banco e o journal para que o próprio SQLite recupere transações interrompidas.
 
+Se houver `SIGSEGV` também nesse ambiente, teste primeiro as planilhas incompletas em outro runtime, antes de reconstruir todo o acervo. [Python 3.12.16](https://www.python.org/downloads/release/python-31216/) pode ser instalado separadamente com o mesmo uv, preservando os ambientes anteriores e o Python do Ubuntu:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+FERRAMENTA_UV="$PROJETO/.venv-acervo/bin/uv"
+
+"$FERRAMENTA_UV" python install --no-bin 3.12.16 &&
+"$FERRAMENTA_UV" venv --allow-existing --managed-python --python 3.12.16 --seed "$PROJETO/.venv-acervo-31216" &&
+"$PROJETO/.venv-acervo-31216/bin/python" -m pip install -r "$PROJETO/requirements-acervo.txt" &&
+"$PROJETO/.venv-acervo-31216/bin/python" -X faulthandler \
+  "$PROJETO/scripts/verificar_excel_acervo.py" \
+  --database "/mnt/disco/Acervo/Acervo.sqlite"
+```
+
+O verificador lê somente os controles do banco e percorre integralmente os XLS/XLSX que ficaram `importando`, a partir do início. Usa o processo filho isolado, conta registros e mostra IDs e códigos técnicos, sem imprimir células ou nomes das fontes. Não insere cadastros nem move arquivos. O heartbeat indica que a operação continua aberta, sem certificar avanço da leitura. Uma planilha só passa após a conclusão completa e saída limpa do filho. Planilhas aprovadas em outro runtime não certificam os CSV/TXT, o SQLite antigo ou o hardware. Uma falha nativa exige investigação; trocar o runtime é um teste, não prova da causa.
+
 ### Conferência de integridade com falha
 
 Uma falha de `quick_check` bloqueia as movimentações. O importador grava as mensagens e códigos em um relatório novo dentro de `backup/diagnostico-acervo`, além de exibi-los no evento `database_integrity_failed`. A leitura do resultado é incremental, e o primeiro erro já interrompe a aprovação. Falha ao gravar o relatório não apaga a evidência original. Versões anteriores exibiam somente a mensagem genérica, descartando os detalhes retornados pelo SQLite.
@@ -129,6 +145,30 @@ Esse comando examina cabeçalho, versões, contadores e as tabelas pequenas `con
 O diagnóstico usa conexão somente leitura e não recupera, repara ou altera o banco. Se houver journal/WAL/SHM ou cabeçalho WAL, registra os metadados e recusa a inspeção SQL, evitando criar ou modificar sidecars. Os relatórios JSON ficam em novos arquivos, sem sobrescrever fontes ou relatórios anteriores. Caminhos e identificadores do esquema devem permanecer junto do acervo privado.
 
 A opção explícita `--check full --max-errors 1` repete a verificação do banco; pode demorar e deve ser usada quando a análise exigir. `max-errors` limita a quantidade de erros, não o tempo ou as páginas lidas. A [documentação SQLite](https://www.sqlite.org/pragma.html#pragma_integrity_check) também explica que a verificação por tabela não detecta todos os problemas de uso de páginas entre árvores. Não ignore uma falha para liberar `SALVOS`: primeiro identifique o resultado exato e preserve o banco, seus sidecars e as fontes.
+
+### Reconstrução a partir das fontes preservadas
+
+Quando houver corrupção confirmada e os arquivos originais continuarem disponíveis, `--database` permite criar um banco separado, relendo as fontes e gerando novos IDs e checkpoints. O diretório alternativo deve existir e ficar fora da árvore de entrada. O banco canônico `<pasta>/<pasta>.sqlite` e seus arquivos `-journal`, `-wal` e `-shm` são sempre excluídos do inventário; não são abertos nem importados como fontes ao usar uma saída externa.
+
+Exemplo com caminhos fictícios:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+mkdir -p -- "/mnt/disco/Acervo-reconstruido" &&
+"$PROJETO/.venv-acervo-31216/bin/python" -X faulthandler \
+  "$PROJETO/scripts/importar_acervo.py" \
+  --folder "/mnt/disco/Acervo" \
+  --database "/mnt/disco/Acervo-reconstruido/Acervo.sqlite" \
+  --encoding auto \
+  --cache-mib 4096 \
+  --batch-size 100000 \
+  --batch-mib 64 \
+  --manter-fontes
+```
+
+`--manter-fontes` preserva todos os arquivos na posição atual, inclusive após a conferência do novo banco. Para retomar, repita o comando completo com o mesmo `--database`. A reserva da origem e outra no diretório da saída impedem importadores simultâneos usando essas pastas. Após validar o novo resultado e resolver as fontes incompletas, o mesmo comando sem `--manter-fontes` permite guardar os arquivos carregados em `SALVOS`, na pasta original.
+
+`backup` e `SALVOS` continuam excluídos da leitura. Confira antes se os arquivos necessários ainda estão na árvore de entrada; fontes já guardadas em `SALVOS` não serão relidas automaticamente. Uma saída existente de outro acervo é recusada. Reconstruir exige espaço para ambos os bancos e não identifica nem elimina a causa da corrupção. Verifique as mensagens do sistema e as condições do armazenamento. A [recuperação heurística do SQLite](https://www.sqlite.org/recovery.html) pode perder ou alterar registros; esta opção usa os arquivos de origem, preservando o banco anterior.
 
 Exemplos no SQLite em modo somente leitura:
 
