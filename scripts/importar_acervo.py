@@ -27,6 +27,8 @@ def main(argv=None):
     parser.add_argument("--batch-mib", type=int, default=64, help="Limite de payload por lote em MiB (padrao 64).")
     parser.add_argument("--cache-mib", type=int, default=1024, help="Cache SQLite em MiB (padrao 1024).")
     parser.add_argument("--encoding", default="auto", help="auto usa BOM/amostra; ou fixe cp1252, utf-8-sig, utf-8-cp1252 etc.")
+    parser.add_argument("--xml-backend", choices=("default", "python"), default="default",
+                        help="Backend XLSX fixado para este banco; python mantem a protecao XML e desativa aceleradores no filho.")
     parser.add_argument("--manter-fontes", action="store_true", help="Importar sem mover fontes; pode mover na proxima execucao.")
     args = parser.parse_args(argv)
     try:
@@ -34,6 +36,7 @@ def main(argv=None):
             report = import_archive(args.folder, database=args.database,
                                     batch_size=args.batch_size, batch_mib=args.batch_mib,
                                     cache_mib=args.cache_mib, encoding=args.encoding,
+                                    xml_backend=args.xml_backend,
                                     move_sources=not args.manter_fontes, progress=progress)
         return 0 if report["status"] == "complete" else 1
     except KeyboardInterrupt:

@@ -14,6 +14,7 @@ import sqlite3
 import stat
 
 from .acervo_types import AcervoReadError, SourceRecord, cell_value, record_data
+from .acervo_reader_errors import reader_error_details, sanitize_worker_error
 from .catalog import _CSV_LOCK
 from . import mixed_encoding as _mixed_encoding  # Register the explicit mixed codec.
 
@@ -75,8 +76,18 @@ def _encoding(path, requested):
         codecs.getincrementaldecoder("utf-8")().decode(sample, final=False)
         return "utf-8-sig"
     except UnicodeDecodeError:
-        sample.decode("cp1252", errors="strict")
+        try:
+            sample.decode("cp1252", errors="strict")
+        except UnicodeDecodeError as error:
+            raise _decode_failure(error, "cp1252") from error
         return "cp1252"
+
+
+def _decode_failure(error, selected):
+    failure = AcervoReadError("Falha ao ler a fonte (UnicodeDecodeError); arquivo preservado.")
+    details = reader_error_details(error)
+    failure.details = sanitize_worker_error({**details, "selected_encoding": selected}) or details
+    return failure
 
 
 def _cookie(state):
@@ -104,7 +115,10 @@ def _text_stream(path, requested, state):
             if stream.buffer.tell() > before[2]:
                 raise AcervoReadError("Cookie de texto fora do arquivo.")
         state["encoding"] = selected
-        yield stream, before
+        try:
+            yield stream, before
+        except UnicodeDecodeError as error:
+            raise _decode_failure(error, selected) from error
 
 
 class _CSVLines:
@@ -323,7 +337,7 @@ def _sqlite(path, checkpoint):
 
 
 def _xlsx(path, checkpoint):
-    from .xlsx_source import iter_records
+    from .acervo_xlsx import iter_records
     state = _state(checkpoint, "xlsx")
     before = _signature(path)
     skipped = state.get("ordinal", 0)

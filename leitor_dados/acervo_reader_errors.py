@@ -30,9 +30,11 @@ ENCODINGS = frozenset({"ascii", "utf-8", "utf-8-sig", "utf-16", "utf-16-le",
                        "utf-16-be", "utf-32", "utf-32-le", "utf-32-be", "cp1252",
                        "iso8859-1", "latin-1", "charmap", "utf-8-cp1252"})
 ZIP_REASONS = frozenset({"crc_mismatch", "invalid_zip"})
+CSV_REASONS = frozenset({"unexpected_end", "quote_syntax", "field_limit", "newline_unquoted", "other"})
 COORDINATES = frozenset({"decode_start", "decode_end", "xml_line", "xml_column",
                          "sheet", "row", "column"})
-FIELDS = frozenset({"exception", "cause", "reason", "errno", "encoding", "zip_reason"}) | COORDINATES
+FIELDS = frozenset({"exception", "cause", "reason", "errno", "encoding", "selected_encoding",
+                    "zip_reason", "csv_reason"}) | COORDINATES
 
 
 def sanitize_worker_error(value):
@@ -47,10 +49,12 @@ def sanitize_worker_error(value):
             valid = isinstance(item, str) and item in EXCEPTIONS
         elif key == "reason":
             valid = isinstance(item, str) and item in REASONS
-        elif key == "encoding":
+        elif key in ("encoding", "selected_encoding"):
             valid = isinstance(item, str) and item in ENCODINGS
         elif key == "zip_reason":
             valid = isinstance(item, str) and item in ZIP_REASONS
+        elif key == "csv_reason":
+            valid = isinstance(item, str) and item in CSV_REASONS
         else:
             valid = type(item) is int and 0 <= item <= (2**31 - 1 if key == "errno" else 2**63 - 1)
         if not valid:
@@ -93,6 +97,13 @@ def reader_error_details(error, *, reason=None, **coordinates):
             output["errno"] = error.errno
     elif isinstance(error, csv.Error):
         output.setdefault("reason", "csv_invalid")
+        message = str(error)
+        output["csv_reason"] = ("unexpected_end" if message == "unexpected end of data" else
+                                "field_limit" if message.startswith("field larger than field limit (") else
+                                "quote_syntax" if message in {f"'{delimiter}' expected after '\"'"
+                                                              for delimiter in ",;\t|"} else
+                                "newline_unquoted" if message.startswith("new-line character seen in unquoted field")
+                                else "other")
     elif isinstance(error, zipfile.BadZipFile):
         output.setdefault("reason", "zip_invalid")
         output["zip_reason"] = "crc_mismatch" if str(error).startswith("Bad CRC-32") else "invalid_zip"

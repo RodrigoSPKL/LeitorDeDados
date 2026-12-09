@@ -83,7 +83,7 @@ def _transaction(connection):
         raise
 
 
-def _open_database(path, root, *, cache_mib, encoding):
+def _open_database(path, root, *, cache_mib, encoding, xml_backend="default"):
     exists = path.exists()
     if exists:
         _signature(path)
@@ -115,7 +115,7 @@ def _open_database(path, root, *, cache_mib, encoding):
                 connection.execute("CREATE TABLE configuracao(chave TEXT PRIMARY KEY,valor TEXT NOT NULL)")
                 connection.executemany("INSERT INTO configuracao VALUES(?,?)", (
                     ("formato", "1"), ("raiz", str(root)), ("encoding", encoding), ("geracao", "0"),
-                    ("verificada", "-1"), ("estado", "importando")))
+                    ("verificada", "-1"), ("estado", "importando"), ("xml_backend", xml_backend)))
                 connection.execute("CREATE TABLE fontes(id INTEGER PRIMARY KEY,caminho TEXT NOT NULL UNIQUE,"
                                    "destino TEXT UNIQUE,assinatura TEXT NOT NULL,formato TEXT NOT NULL,"
                                    "estado TEXT NOT NULL,linhas INTEGER NOT NULL DEFAULT 0,checkpoint TEXT,erro TEXT)")
@@ -131,6 +131,8 @@ def _open_database(path, root, *, cache_mib, encoding):
             raise AcervoImportError("Banco existente pertence a outra pasta ou versao.")
         if settings.get("encoding") != encoding:
             raise AcervoImportError("Retome com a mesma opcao de codificacao para preservar os checkpoints.")
+        if settings.get("xml_backend", "default") != xml_backend:
+            raise AcervoImportError("Retome com o mesmo backend XML; use outro arquivo de saida para iniciar um banco novo.")
         if connection.execute("SELECT 1 FROM sqlite_schema WHERE type='trigger' LIMIT 1").fetchone():
             raise AcervoImportError("Banco de trabalho contem triggers inesperadas; fontes preservadas.")
         return connection
@@ -140,9 +142,10 @@ def _open_database(path, root, *, cache_mib, encoding):
 
 
 class _Importer:
-    def __init__(self, root, database, connection, *, encoding, batch_size, batch_mib, progress):
+    def __init__(self, root, database, connection, *, encoding, xml_backend, batch_size, batch_mib, progress):
         self.root, self.database, self.connection = root, database, connection
         self.encoding, self.batch_size, self.batch_bytes = encoding, batch_size, batch_mib * 1024**2
+        self.xml_backend = xml_backend
         self.progress = progress
         self.salvos = root / "SALVOS"
         self.failures, self.pending = [], []
@@ -281,7 +284,9 @@ class _Importer:
         options = {"checkpoint_requested": lambda: requested} if deferred else {}
         if kind in ("xls", "xlsx"):
             from .acervo_isolation import isolated_source
-            source_reader = isolated_source(path, kind=kind, encoding=self.encoding, checkpoint=checkpoint)
+            backend_options = {"xml_backend": self.xml_backend} if kind == "xlsx" and self.xml_backend != "default" else {}
+            source_reader = isolated_source(path, kind=kind, encoding=self.encoding, checkpoint=checkpoint,
+                                            **backend_options)
         else:
             source_reader = read_source(path, kind=kind, encoding=self.encoding, checkpoint=checkpoint, **options)
         with closing(source_reader) as reader:
@@ -489,7 +494,7 @@ class _Importer:
 
 
 def import_archive(folder, *, database=None, batch_size=50000, batch_mib=64, cache_mib=1024,
-                   encoding="auto", progress=None, move_sources=True):
+                   encoding="auto", xml_backend="default", progress=None, move_sources=True):
     if type(batch_size) is not int or not 1 <= batch_size <= 1_000_000:
         raise AcervoImportError("batch-size precisa estar entre 1 e 1000000.")
     if type(batch_mib) is not int or not 4 <= batch_mib <= 1024:
@@ -498,6 +503,8 @@ def import_archive(folder, *, database=None, batch_size=50000, batch_mib=64, cac
         raise AcervoImportError("cache-mib precisa estar entre 16 e 16384.")
     if not isinstance(encoding, str) or not encoding or type(move_sources) is not bool:
         raise AcervoImportError("Opcoes de codificacao ou movimentacao invalidas.")
+    if xml_backend not in ("default", "python"):
+        raise AcervoImportError("Backend XML invalido; escolha default ou python.")
     if encoding != "auto":
         try:
             codecs.lookup(encoding)
@@ -517,10 +524,11 @@ def import_archive(folder, *, database=None, batch_size=50000, batch_mib=64, cac
         locks.enter_context(_lock(root / LOCK_NAME))
         if database != canonical:
             locks.enter_context(_lock(database.parent / LOCK_NAME))
-        with closing(_open_database(database, root, cache_mib=cache_mib, encoding=encoding)) as connection:
-            importer = _Importer(root, database, connection, encoding=encoding, batch_size=batch_size,
+        with closing(_open_database(database, root, cache_mib=cache_mib, encoding=encoding,
+                                     xml_backend=xml_backend)) as connection:
+            importer = _Importer(root, database, connection, encoding=encoding, xml_backend=xml_backend, batch_size=batch_size,
                                  batch_mib=batch_mib, progress=progress)
             importer.event("import_settings", batch_size=batch_size, batch_mib=batch_mib, cache_mib=cache_mib,
                            journal_mode="DELETE", synchronous="EXTRA", page_size=connection.execute("PRAGMA page_size").fetchone()[0],
-                           deduplicate=False, database=str(database))
+                           deduplicate=False, database=str(database), xml_backend=xml_backend)
             return importer.run(move_sources=move_sources)

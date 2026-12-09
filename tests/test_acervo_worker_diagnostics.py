@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile, ZIP_DEFLATED
 
 from leitor_dados import acervo_excel_check as check
 from leitor_dados import acervo_isolation as isolation
@@ -36,6 +37,16 @@ class AcervoWorkerDiagnosticsTests(unittest.TestCase):
         sheet.append(["00001", "FICTITIOUS PRIVATE CELL VALUE"])
         workbook.save(self.source)
         workbook.close()
+        return self.source
+
+    def malformed_workbook(self):
+        self.workbook()
+        with ZipFile(self.source) as archive:
+            files = {item.filename: archive.read(item) for item in archive.infolist()}
+        files["[Content_Types].xml"] = b"<Types><FICTITIOUS_PRIVATE_BROKEN></Types>"
+        with ZipFile(self.source, "w", ZIP_DEFLATED) as archive:
+            for name, content in files.items():
+                archive.writestr(name, content)
         return self.source
 
     def worker(self, body):
@@ -70,8 +81,8 @@ class AcervoWorkerDiagnosticsTests(unittest.TestCase):
             connection.commit()
         return database
 
-    def test_real_xlsx_header_policy_is_reported_as_bounded_structured_details(self):
-        self.workbook(invalid_header=True)
+    def test_real_xlsx_invalid_xml_is_reported_as_bounded_structured_details(self):
+        self.malformed_workbook()
         original = self.source.read_bytes()
         error, rows = self.failure()
         details = check.technical_error(error)
@@ -79,7 +90,8 @@ class AcervoWorkerDiagnosticsTests(unittest.TestCase):
         self.assertEqual(details["child_exit_code"], 2)
         self.assertIsInstance(details.get("worker_error"), dict, error.details)
         self.assertIn("exception", details["worker_error"])
-        self.assertEqual(details["worker_error"]["reason"], "xlsx_header_not_text")
+        self.assertEqual(details["worker_error"]["reason"], "xlsx_unreadable")
+        self.assertIn(details["worker_error"]["cause"], {"ParseError", "XMLSyntaxError", "ExpatError"})
         compact = json.dumps(details)
         for private in (str(self.source), self.source.name, "FICTITIOUS PRIVATE", "diagnostic"):
             self.assertNotIn(private, compact)
@@ -193,8 +205,8 @@ class AcervoWorkerDiagnosticsTests(unittest.TestCase):
         self.assertEqual(report["sources"][0]["source_id"], 1)
         self.assertNotIn("unselected.xlsx", result.stdout + result.stderr)
 
-    def test_real_cli_prints_the_structured_policy_error_without_private_values(self):
-        source = self.workbook(invalid_header=True)
+    def test_real_cli_prints_the_structured_xml_error_without_private_values(self):
+        source = self.malformed_workbook()
         database = self.controls([(1, source, "importando")])
         original_database = database.read_bytes()
         original_source = source.read_bytes()
@@ -204,7 +216,8 @@ class AcervoWorkerDiagnosticsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         events = [json.loads(line) for line in result.stdout.splitlines()]
         checked = next(event for event in events if event["stage"] == "excel_source_checked")
-        self.assertEqual(checked["worker_error"]["reason"], "xlsx_header_not_text")
+        self.assertEqual(checked["worker_error"]["reason"], "xlsx_unreadable")
+        self.assertIn(checked["worker_error"]["cause"], {"ParseError", "XMLSyntaxError", "ExpatError"})
         self.assertEqual(checked["child_exit_code"], 2)
         self.assertNotIn("FICTITIOUS PRIVATE", result.stdout + result.stderr)
         self.assertNotIn(str(self.source), result.stdout + result.stderr)

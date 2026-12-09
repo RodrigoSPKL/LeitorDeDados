@@ -47,13 +47,15 @@ Sem `--folder`, o programa usa a pasta atual. `--manter-fontes` importa e verifi
 | CSV/TSV | Cada registro lógico; a primeira linha é o cabeçalho. Aspas e campos com quebras de linha são interpretados. Cabeçalhos repetidos/vazios e linhas com largura diferente preservam todas as posições em `$colunas`/`$valores`, com tipo `csv_irregular`. Aspas malformadas interrompem aquela fonte. |
 | TXT, SQL, HTML, PHP, XML, SVG, Markdown, PEM e outros textos conhecidos | Cada linha em `dados.texto`, incluindo linhas vazias. Linhas muito extensas são divididas em fragmentos com indicadores de continuação. Dumps SQL são guardados como texto; os INSERTs não são executados nem convertidos em tabelas SQL. Código e scripts não são executados. |
 | SQLite `.db`/`.sqlite`/`.sqlite3` | Registros de todas as tabelas físicas; somente leitura. A fonte deve estar fechada, em DELETE e sem WAL/journal pendente. Views e tabelas virtuais são recusadas. BLOBs viram `$bytes_base64`. |
-| XLSX | Abas pelo leitor existente: valores, fórmulas comuns e seus resultados salvos; não calcula fórmulas. Conserva datas/tipos em objetos identificados. As restrições do leitor estão no [manual de consolidação](consolidar-sqlite.md). |
+| XLSX | Leitor do acervo, com valores, fórmulas comuns e resultados salvos. Cabeçalhos de texto válidos nomeiam campos, até 16.384 colunas. Cabeçalho irregular transforma a aba em linhas posicionais, incluindo a primeira linha. Não calcula fórmulas. |
 | XLS | Todas as abas com linhas de dados, por `xlrd` em modo sob demanda. A primeira linha contém os nomes dos campos. Conserva resultados salvos das fórmulas; o texto das fórmulas não está disponível nesse leitor. |
 | DBF | Uma passagem pelos registros físicos, incluindo os marcados como excluídos. Decimais e marcadores numéricos especiais têm representação explícita. Memos exigem seus arquivos auxiliares; ausência/falha não é ignorada. |
 | MDB/ACCDB | Tabelas exportadas por MDB Tools em modo de leitura, com conferência de contagem. Valores para os quais a ferramenta não distingue NULL de texto vazio recebem `$mdb_null_or_empty`. O arquivo Access original também é copiado integralmente em blocos BLOB para o próprio SQLite, preservando os bytes que permitem outra interpretação futura. |
 | JPEG/JPG, PDF, EXE, arquivo sem extensão e demais formatos binários | Blocos de até 4 MiB em `registros.conteudo`, tipo `arquivo_bloco`. Não faz OCR, não executa programas nem transforma imagem/PDF em cadastros. Arquivos vazios também têm representação. |
 
 Em XLS, uma célula formatada como data pode conter um número que não cabe numa data Python. Nessa situação, o importador preserva o registro e o valor em `$excel_serial`, com `$excel_datemode`, `$excel_date_unparsed` e `$excel_date_error`. Números não finitos usam a representação explícita de `cell_value`. Não inventa uma data nem substitui o valor por vazio. Datas aceitas pelo conversor mantêm a representação anterior, inclusive seriais negativos válidos; erros fora dessa conversão e advertências do leitor continuam bloqueando a fonte.
+
+Nas abas XLSX posicionais, cada registro tem `$xlsx_posicional: true`, `$linha_excel` e `$valores` com todas as células daquela linha. Cabeçalhos numéricos, repetidos, vazios no interior, fórmula/erro ou com NUL acionam esse modo desde a primeira linha não vazia da aba. Cabeçalhos válidos mantêm nomes exatos, inclusive espaços; somente células `None` finais de apresentação são retiradas do cabeçalho. Uma linha posterior com valores além dos nomes conhecidos é preservada posicionalmente, sem alterar os registros nomeados anteriores. Linhas inteiramente vazias continuam sem gerar registros. O leitor estrito da consolidação é separado e mantém suas restrições. Checkpoints antigos de abas válidas conservam seu prefixo e ordem.
 
 As imagens e o código encontrados fazem parte do acervo, mas não são confundidos com registros de pessoas. O campo `tipo` diferencia essas representações. O total de IDs inclui linhas de texto, registros tabulares e blocos binários; não é uma contagem de pessoas únicas.
 
@@ -92,7 +94,7 @@ O banco fica em seu nome definitivo durante a carga. O estado está em `configur
 
 ### Falha nativa durante Excel
 
-Os leitores XLS e XLSX deste importador rodam em processos filhos, com o mesmo Python do comando e sem acesso ao banco de saída. Eles enviam registros em JSON com tamanho limitado; não usam pickle. O processo principal confirma os lotes e só considera a planilha completa após a saída limpa do filho. Uma queda nativa, frame incompleto ou código de erro mantém a planilha na origem e registra os detalhes, permitindo continuar as outras fontes. Checkpoints XLS antigos preservam a posição por aba/linha mesmo sem contador de transporte; XLSX preserva seu ordinal. CSV/TXT continuam no leitor direto com checkpoints por lote.
+Os leitores XLS e XLSX deste importador rodam em processos filhos, com o mesmo Python do comando, recebendo somente caminho da fonte, opções de leitura e checkpoint, sem caminho ou conexão do banco de saída no pedido. Eles enviam registros em JSON com tamanho limitado; não usam pickle. O processo principal confirma os lotes e só considera a planilha completa após a saída limpa do filho. Uma queda nativa, frame incompleto ou código de erro mantém a planilha na origem e registra os detalhes, permitindo continuar as outras fontes. Checkpoints XLS antigos preservam a posição por aba/linha mesmo sem contador de transporte; XLSX preserva seu ordinal. CSV/TXT continuam no leitor direto com checkpoints por lote.
 
 O `faulthandler` fica habilitado no comando e no leitor filho para registrar rastreamentos técnicos em novas quedas. Ele não captura valores das células. As proteções XML existentes continuam obrigatórias. Isolar o leitor contém a falha; não prova a causa de um `Segmentation fault` do Python e não corrige um defeito nativo que aconteça no processo principal. Ler dez registros com sucesso comprova apenas aquele prefixo do arquivo. O ambiente dedicado reduz a influência de extensões opcionais, sem remover pacotes do ambiente anterior.
 
@@ -140,7 +142,7 @@ O resultado terá `scope: selected_pending_excel`; somente os IDs selecionados f
 
 `child_exit_code: 2` identifica uma exceção tratada pelo filho; `signal_name: SIGSEGV` identifica uma queda nativa. `protocol_error: missing_completion` informa apenas a ausência de conclusão, sem explicar a causa. As exceções tratadas agora incluem `worker_error` com classe, causa conhecida, código de motivo e coordenadas técnicas limitadas. Abas e linhas usam posições a partir de 1; colunas XML seguem a posição do parser. Não são enviados argumentos das exceções, células, nomes das abas ou caminhos privados. JSON inválido, duplicado, fora dos limites ou com campos desconhecidos não é aceito como diagnóstico estruturado.
 
-Motivos como `xlsx_header_not_text`, `xlsx_header_invalid`, `row_exceeds_header`, `xlsx_unreadable` e `xls_diagnostics_present` distinguem políticas de leitura de danos ainda não identificados. O aviso exato de XLS antigo sem modo sob demanda recebe `xls_on_demand_not_supported`; continua bloqueando a conclusão, sem ignorar advertências. O diagnóstico não flexibiliza cabeçalhos, substitui caracteres nem aprova uma leitura parcial.
+Erros como `xlsx_unreadable`, falha XML/ZIP ou `xls_diagnostics_present` continuam bloqueando a fonte. O aviso exato de XLS antigo sem modo sob demanda recebe `xls_on_demand_not_supported`; continua bloqueando a conclusão, sem ignorar advertências. Cabeçalhos irregulares do acervo são preservados como linhas posicionais; os códigos antigos `xlsx_header_not_text`/`xlsx_header_invalid` podem aparecer em relatórios anteriores ou no leitor estrito separado. O diagnóstico não substitui caracteres nem aprova uma leitura parcial.
 
 Se o leitor XLSX continuar sofrendo queda nativa, o verificador oferece um teste opcional com `--xml-backend python`. Essa opção retira o acelerador C do ElementTree somente no processo filho fresco, força `LXML=False` e confere que `defusedxml` continua ativo e que os elementos e construtores efetivamente usados são Python. O parser Expat continua nativo. A seleção é recusada se o acelerador já tiver sido carregado ou se a proteção não puder ser confirmada; não desliga o coletor de lixo nem as proteções de entidades e referências externas.
 
@@ -151,7 +153,9 @@ Se o leitor XLSX continuar sofrendo queda nativa, o verificador oferece um teste
   --xml-backend python
 ```
 
-O modo pode ser mais lento. O relatório informa o backend solicitado e o efetivo por fonte; XLS continua com `default`, pois não usa XML. O comportamento padrão do importador permanece o mesmo: a opção é somente um experimento de leitura no verificador. Compare os mesmos arquivos e runtime com o resultado anterior. Uma leitura bem-sucedida nessa rota não identifica a causa de um SIGSEGV nem certifica o banco antigo ou o hardware.
+O modo pode ser mais lento. O relatório informa o backend solicitado e o efetivo por fonte; XLS continua com `default`, pois não usa XML. Compare os mesmos arquivos e runtime com o resultado anterior. Uma leitura bem-sucedida nessa rota não identifica a causa de um SIGSEGV nem certifica o banco antigo ou o hardware.
+
+O importador também aceita `--xml-backend python` para criar um banco usando a rota testada. O modo fica registrado em `configuracao.xml_backend`; toda retomada deve usar o mesmo valor. Um banco antigo sem essa chave equivale a `default`, sem migração automática. Mudar o backend de qualquer saída existente é recusado antes de carregar ou mover fontes; escolha uma saída nova para uma reconstrução.
 
 ### Conferência de integridade com falha
 
@@ -176,6 +180,18 @@ A opção explícita `--check full --max-errors 1` repete a verificação do ban
 
 ### Reconstrução a partir das fontes preservadas
 
+Antes de iniciar um banco separado, confira a disponibilidade dos originais usando somente os controles do banco antigo:
+
+```bash
+"$PROJETO/.venv-acervo-31216/bin/python" \
+  "$PROJETO/scripts/conferir_fontes_acervo.py" \
+  --database "/mnt/disco/Acervo/Acervo.sqlite"
+```
+
+O resultado `ready_for_fresh_rebuild` exige que todas as fontes registradas estejam nos caminhos originais com as assinaturas esperadas. Fontes ausentes/alteradas ou em `movendo`/`movido` exigem conciliação; `SALVOS` continua excluído da reconstrução. O teste não lê conteúdos nem certifica sua codificação ou o SQLite inteiro. Seu escopo é `tracked_source_availability`; não compara arquivos por hash de conteúdo nem elimina ocorrências repetidas.
+
+Para diagnosticar CSV/TXT incompletos, `verificar_textos_acervo.py --database CAMINHO` relê apenas uma janela após o checkpoint, limitada por padrão a 100.001 registros ou 128 MiB de payload. Use o mesmo Python que gravou esses cookies; para checkpoints da carga feita em 3.14.7, use `.venv-acervo-3147/bin/python`. A codificação e o estado do decoder persistidos são reutilizados, sem alterá-los. A saída contém IDs, contadores, codec selecionado, erro classificado e no máximo quatro bytes problemáticos em hexadecimal. Posições de decodificação são relativas ao buffer, nunca anunciadas como posições absolutas do arquivo. `window_checked` não certifica o restante da fonte. Nenhum registro/checkpoint é gravado. Um decoder alternativo deve ser avaliado desde o início e aplicado em banco novo, preservando a origem.
+
 Quando houver corrupção confirmada e os arquivos originais continuarem disponíveis, `--database` permite criar um banco separado, relendo as fontes e gerando novos IDs e checkpoints. O diretório alternativo deve existir e ficar fora da árvore de entrada. O banco canônico `<pasta>/<pasta>.sqlite` e seus arquivos `-journal`, `-wal` e `-shm` são sempre excluídos do inventário; não são abertos nem importados como fontes ao usar uma saída externa.
 
 Exemplo com caminhos fictícios:
@@ -188,6 +204,7 @@ mkdir -p -- "/mnt/disco/Acervo-reconstruido" &&
   --folder "/mnt/disco/Acervo" \
   --database "/mnt/disco/Acervo-reconstruido/Acervo.sqlite" \
   --encoding auto \
+  --xml-backend python \
   --cache-mib 4096 \
   --batch-size 100000 \
   --batch-mib 64 \

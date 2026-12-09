@@ -19,7 +19,7 @@ REASONS = frozenset({"invalid_database_header", "foreign_database", "sidecar_pre
                      "wal_or_unknown_mode", "invalid_control_tables", "invalid_configuration",
                      "invalid_progress_callback", "unsafe_source_root", "database_changed",
                      "configuration_changed", "unsafe_source_path", "source_changed", "source_incomplete",
-                     "invalid_source_selection", "source_not_pending", "invalid_xml_backend"})
+                     "invalid_source_selection", "source_not_pending", "invalid_xml_backend", "invalid_source_metadata"})
 
 
 class AcervoExcelCheckError(ValueError):
@@ -148,6 +148,8 @@ def check_pending_excel(database, *, source_ids=None, xml_backend="default", pro
             if source_ids is not None:
                 statement += " AND id IN (" + ",".join("?" for _ in source_ids) + ")"
             sources = connection.execute(statement + " ORDER BY id", source_ids or ()).fetchall()
+            if any(type(source[0]) is not int or not 0 < source[0] <= 2**63 - 1 for source in sources):
+                raise AcervoExcelCheckError("Identificador de fonte invalido.", reason="invalid_source_metadata")
             if source_ids is not None and {source[0] for source in sources} != set(source_ids):
                 raise AcervoExcelCheckError("Um ID selecionado nao e uma fonte Excel pendente.",
                                             reason="source_not_pending")
