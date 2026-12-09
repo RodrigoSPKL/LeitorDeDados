@@ -100,6 +100,24 @@ def _private_diagnostic(error):
     return result
 
 
+def _allocator_findings(diagnostic):
+    """Classify exact CPython debug-hook fatalities without copying memory."""
+    findings = set()
+    messages = {"bad leading pad byte": "forbidden_preceding",
+                "bad trailing pad byte": "forbidden_trailing",
+                "Python memory allocator called without holding the GIL": "allocator_gil_missing"}
+    for line in diagnostic.splitlines():
+        match = re.fullmatch(r"Fatal Python error: _PyMem_Debug(?:Raw)?(?:Malloc|Calloc|Realloc|Free): (.+)", line)
+        if match is None:
+            continue
+        message = match[1]
+        if message in messages:
+            findings.add(messages[message])
+        elif re.fullmatch(r"bad ID: Allocated using API '[^\r\n]', verified using API '[rom]'", message):
+            findings.add("allocator_api_mismatch")
+    return sorted(findings)
+
+
 def _trusted_code_roots():
     paths = sysconfig.get_paths()
     candidates = [paths[key] for key in ("stdlib", "platstdlib", "purelib", "platlib") if paths.get(key)]
@@ -305,6 +323,9 @@ def check_pending_excel(database, *, source_ids=None, xml_backend="default", pri
                 entry.update(technical_error(error))
                 if target is not None:
                     private_details = _private_diagnostic(error)
+                    findings = _allocator_findings(private_details.get("diagnostic", ""))
+                    if findings:
+                        entry["allocator_findings"] = findings
                     if entry.get("signal", 0) > 0:
                         entry.update(_native_trace(private_details.get("diagnostic", "")))
             if target is not None:

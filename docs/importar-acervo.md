@@ -168,6 +168,20 @@ Quando uma queda nativa não aparecer no log do sistema, use `--private-report` 
 
 Essa opção conserva um trecho limitado do diagnóstico do filho em um novo arquivo privado, sem alterar o banco ou as fontes. O trecho inicial também é preservado porque o [faulthandler do Python](https://docs.python.org/3.12/library/faulthandler.html) coloca os frames mais recentes primeiro. O relatório privado pode conter caminhos locais e mensagens de bibliotecas; mantenha-o fora do repositório público. Para compartilhar o resultado, prefira o resumo técnico emitido no terminal, que não imprime o stderr completo. O teste pode continuar retornando código 1 quando uma fonte falha: a existência do relatório não significa aprovação.
 
+Se a leitura continuar sofrendo queda nativa, uma execução direcionada pode habilitar os [hooks de depuração de memória do Python](https://docs.python.org/3.12/c-api/memory.html#debug-hooks-on-the-python-memory-allocators), mantendo o mesmo runtime, parser e coleta de lixo:
+
+```bash
+env PYTHONMALLOC=debug PYTHONTRACEMALLOC=5 \
+  "$PROJETO/.venv-acervo-31216/bin/python" -X faulthandler \
+  "$PROJETO/scripts/verificar_excel_acervo.py" \
+  --database "/mnt/disco/Acervo/Acervo.sqlite" \
+  --source-id 2 \
+  --xml-backend python \
+  --private-report "$HOME/.local/state/leitor-dados/diagnosticos/excel-memoria-$(date +%Y%m%d-%H%M%S).json"
+```
+
+As variáveis são herdadas pelo filho. Essa rota pode consumir mais memória e tempo; use-a para diagnóstico de uma fonte, sem iniciar uma carga completa. `allocator_findings`, quando presente, contém somente códigos fixos classificados a partir das mensagens conhecidas de falha do alocador; o dump bruto, que pode conter bytes do conteúdo, continua privado. Ausência desses códigos ou uma aprovação isolada não certifica a memória, o runtime nem o banco. O teste não repara a fonte ou o SQLite antigo.
+
 O importador também aceita `--xml-backend python` para criar um banco usando a rota testada. O modo fica registrado em `configuracao.xml_backend`; toda retomada deve usar o mesmo valor. Um banco antigo sem essa chave equivale a `default`, sem migração automática. Mudar o backend de qualquer saída existente é recusado antes de carregar ou mover fontes; escolha uma saída nova para uma reconstrução.
 
 ### Conferência de integridade com falha
