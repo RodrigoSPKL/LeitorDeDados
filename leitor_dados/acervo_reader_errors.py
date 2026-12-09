@@ -17,7 +17,7 @@ EXCEPTIONS = frozenset({
     "DTDForbidden", "EntitiesForbidden", "ExternalReferenceForbidden", "InvalidOperation",
 })
 REASONS = frozenset({
-    "missing_dependency", "xml_protection_disabled", "unsupported_cell_type",
+    "missing_dependency", "xml_protection_disabled", "xml_backend_unavailable", "unsupported_cell_type",
     "xlsx_cache_mismatch", "xlsx_header_not_text", "xlsx_header_invalid",
     "row_exceeds_header", "special_formula_unsupported", "xlsx_unreadable",
     "legacy_unreadable", "xls_diagnostics_present", "xls_on_demand_not_supported", "unicode_decode_error",

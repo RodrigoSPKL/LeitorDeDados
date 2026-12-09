@@ -7,6 +7,7 @@ resume because mdbtools has no stable random-access row API.
 from decimal import Decimal
 import base64
 import io
+import math
 import os
 from pathlib import Path
 import shutil
@@ -132,7 +133,17 @@ def _xls_value(cell, workbook, xlrd):
     if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
         return None
     if cell.ctype == xlrd.XL_CELL_DATE:
-        value = xlrd.xldate.xldate_as_datetime(cell.value, workbook.datemode)
+        try:
+            value = xlrd.xldate.xldate_as_datetime(cell.value, workbook.datemode)
+        except (OverflowError, xlrd.xldate.XLDateError, ValueError) as error:
+            non_finite = isinstance(cell.value, (int, float)) and not math.isfinite(cell.value)
+            # Do not conceal a finite ValueError unrelated to xlrd's date rules.
+            if isinstance(error, ValueError) and not isinstance(error, xlrd.xldate.XLDateError) and not non_finite:
+                raise
+            reason = ("non_finite_serial" if non_finite else "serial_out_of_range"
+                      if isinstance(error, OverflowError) else "invalid_serial")
+            return {"$excel_serial": cell_value(cell.value), "$excel_datemode": workbook.datemode,
+                    "$excel_date_unparsed": reason, "$excel_date_error": type(error).__name__}
         return {"$excel_serial": cell.value, "$datetime": value.isoformat()}
     if cell.ctype == xlrd.XL_CELL_ERROR:
         return {"$excel_error": xlrd.error_text_from_code.get(cell.value, str(cell.value))}

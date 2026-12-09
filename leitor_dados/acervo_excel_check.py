@@ -19,7 +19,7 @@ REASONS = frozenset({"invalid_database_header", "foreign_database", "sidecar_pre
                      "wal_or_unknown_mode", "invalid_control_tables", "invalid_configuration",
                      "invalid_progress_callback", "unsafe_source_root", "database_changed",
                      "configuration_changed", "unsafe_source_path", "source_changed", "source_incomplete",
-                     "invalid_source_selection", "source_not_pending"})
+                     "invalid_source_selection", "source_not_pending", "invalid_xml_backend"})
 
 
 class AcervoExcelCheckError(ValueError):
@@ -93,7 +93,7 @@ def _settings(connection):
     return result
 
 
-def check_pending_excel(database, *, source_ids=None, progress=None):
+def check_pending_excel(database, *, source_ids=None, xml_backend="default", progress=None):
     """Preflight whole incomplete XLS/XLSX using workers from this interpreter.
 
     Only small control tables are read from the old database. The original
@@ -101,6 +101,8 @@ def check_pending_excel(database, *, source_ids=None, progress=None):
     """
     if progress is not None and not callable(progress):
         raise AcervoExcelCheckError("Callback de progresso invalido.", reason="invalid_progress_callback")
+    if xml_backend not in ("default", "python"):
+        raise AcervoExcelCheckError("Backend XML de diagnostico invalido.", reason="invalid_xml_backend")
     if source_ids is not None:
         if (not isinstance(source_ids, (list, tuple, set, frozenset)) or not 1 <= len(source_ids) <= 100
                 or any(type(value) is not int or not 0 < value <= 2**63 - 1 for value in source_ids)):
@@ -130,7 +132,8 @@ def check_pending_excel(database, *, source_ids=None, progress=None):
 
     report = {"status": "passed", "python": sys.version.split()[0], "sources": [],
               "checked": 0, "passed": 0, "failed": 0,
-              "scope": "pending_excel" if source_ids is None else "selected_pending_excel"}
+              "scope": "pending_excel" if source_ids is None else "selected_pending_excel",
+              "xml_backend": xml_backend}
     with _lock(root / LOCK_NAME):
         if _database_identity(database) != before:
             raise AcervoExcelCheckError("Banco mudou antes da verificacao; leitura interrompida.",
@@ -148,9 +151,12 @@ def check_pending_excel(database, *, source_ids=None, progress=None):
             if source_ids is not None and {source[0] for source in sources} != set(source_ids):
                 raise AcervoExcelCheckError("Um ID selecionado nao e uma fonte Excel pendente.",
                                             reason="source_not_pending")
-        emit("excel_check_starting", sources=len(sources), python=report["python"], scope=report["scope"])
+        emit("excel_check_starting", sources=len(sources), python=report["python"], scope=report["scope"],
+             xml_backend=xml_backend)
         for source_id, relative, kind, saved_signature in sources:
-            entry = {"source_id": source_id, "format": kind, "rows": 0, "status": "failed"}
+            effective_backend = xml_backend if kind == "xlsx" else "default"
+            entry = {"source_id": source_id, "format": kind, "rows": 0, "status": "failed",
+                     "xml_backend": effective_backend}
             emit("excel_checking", source_id=source_id, format=kind)
             try:
                 if (type(source_id) is not int or not isinstance(relative, str) or not relative
@@ -169,8 +175,9 @@ def check_pending_excel(database, *, source_ids=None, progress=None):
                         or _signature(source) != expected):
                     raise AcervoExcelCheckError("Fonte alterada desde o checkpoint.", reason="source_changed")
                 completed = False
+                backend_options = {"xml_backend": effective_backend} if effective_backend != "default" else {}
                 with closing(isolated_source(source, kind=kind, encoding=settings["encoding"],
-                                             checkpoint=None)) as reader:
+                                             checkpoint=None, **backend_options)) as reader:
                     for record in reader:
                         if completed:
                             raise AcervoReadError("Registros apos o fim do leitor.")

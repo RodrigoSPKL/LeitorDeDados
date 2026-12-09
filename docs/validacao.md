@@ -4,7 +4,7 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 
 ## Verificações realizadas
 
-**617 testes automatizados foram executados: 611 passaram e 6 foram ignorados** no Windows: quatro exigem links simbólicos indisponíveis neste ambiente e dois exigem SIGSEGV POSIX. Também foram executadas as verificações por CLI e HTTP abaixo.
+**634 testes automatizados foram executados: 628 passaram e 6 foram ignorados** no Windows: quatro exigem links simbólicos indisponíveis neste ambiente e dois exigem SIGSEGV POSIX. Também foram executadas as verificações por CLI e HTTP abaixo.
 
 - Testes automatizados de importação CSV/JSONL, normalização, zeros iniciais, lotes, fontes mistas, falhas e publicação de versões.
 - Testes de descoberta e extração recursiva ZIP, ZIP64 e TAR com gzip/bzip2/xz; cache, diretórios aninhados, preservação dos originais, limites de expansão, metadados e caminhos inválidos.
@@ -49,6 +49,8 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 A inspeção visual da interface original do catálogo não foi concluída: a ferramenta de automação interrompeu a execução porque não conseguiu confirmar o endereço atual do navegador com segurança. Isso não afetou os testes HTTP ou as operações SQLite. O novo portal independente foi posteriormente inspecionado no Chrome, conforme descrito acima.
 
 ## Repetir os testes
+
+Datas XLS e teste XML alternativo: 17 regressões adicionais passaram no Windows. Nove usam células DATE reais em BIFF8 para reproduzir OverflowError do conversor, preservar seriais enormes/não finitos, sistema de datas e duplicatas, manter datas válidas e retomar após um commit com os mesmos bytes em SALVOS. Erros externos à conversão continuam falhas. Oito conferem o backend XML opcional: shared strings reais, fórmulas, cache e hashes iguais ao padrão; ElementTree Python efetivo, sentinel persistente e defusedxml ativo; entidades e referências externas continuam recusadas. O modo só atua no filho do verificador; o importador padrão não recebeu seleção de backend. Os 91 testes relacionados passaram no Linux/WSL com Python 3.12.16. A correção XLS cobre a falha reproduzida localmente; os arquivos remotos e a causa do SIGSEGV ainda dependem do novo teste.
 
 Diagnóstico dos leitores: 17 regressões adicionais passaram no Windows. Códigos de causa e posições sobrevivem aos wrappers, sem argumentos de exceções, células, nomes de abas ou caminhos. JSON duplicado, excessivo, com campos desconhecidos ou valores de tipos indevidos é recusado. Erro estruturado após a conclusão ainda impede sucesso, mesmo com saída zero do filho. Cabeçalhos numéricos/repetidos, campos além do cabeçalho, ZIP inválido, dependência ausente e advertências XLS foram exercitados com fontes fictícias reais. O aviso conhecido de modo sob demanda é classificado sem ser ignorado; avisos desconhecidos continuam bloqueando a conclusão. Seleção de IDs pendentes e escopo parcial foram verificados pela API e CLI. Os 74 testes relacionados passaram também no Linux/WSL com Python 3.12.16, incluindo as quedas nativas simuladas em processo filho. Isso melhora a observação das falhas; não corrige nem determina a origem de um SIGSEGV remoto.
 

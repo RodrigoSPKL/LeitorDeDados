@@ -133,7 +133,7 @@ def _record(payload, kind="xlsx"):
     return SourceRecord(value["tabela"], value["tipo"], value["dados"], None, value["checkpoint"])
 
 
-def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None):
+def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None, xml_backend="default"):
     """Yield complete framed records; release final completion only after exit 0.
 
     The child receives only a source path/parser checkpoint. It never receives
@@ -142,6 +142,8 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None):
     """
     if kind not in ("xlsx", "xls") or not isinstance(encoding, str) or not encoding:
         raise AcervoReadError("O leitor isolado aceita somente XLS/XLSX com codificacao valida.")
+    if xml_backend not in ("default", "python"):
+        raise AcervoReadError("Backend XML de diagnostico invalido.")
     if checkpoint is not None and not isinstance(checkpoint, dict):
         raise AcervoReadError("Checkpoint Excel invalido para o leitor isolado.")
     if checkpoint and checkpoint.get("kind", kind) != kind:
@@ -152,8 +154,11 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None):
     if kind == "xls" and checkpoint and any(type(checkpoint.get(key)) is not int or checkpoint[key] < 0
                                             for key in ("sheet", "row")):
         raise AcervoReadError("Posicao XLS invalida no checkpoint.")
-    request = json.dumps({"path": str(Path(path).absolute()), "kind": kind, "encoding": encoding,
-                          "checkpoint": checkpoint}, ensure_ascii=True, allow_nan=False).encode("ascii") + b"\n"
+    request_data = {"path": str(Path(path).absolute()), "kind": kind, "encoding": encoding,
+                    "checkpoint": checkpoint}
+    if xml_backend != "default":
+        request_data["xml_backend"] = xml_backend
+    request = json.dumps(request_data, ensure_ascii=True, allow_nan=False).encode("ascii") + b"\n"
     if len(request) > MAX_REQUEST_BYTES:
         raise AcervoReadError("Pedido do leitor Excel excede o limite; fonte preservada.")
     with tempfile.TemporaryFile() as diagnostics:

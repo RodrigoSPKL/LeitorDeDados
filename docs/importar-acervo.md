@@ -53,6 +53,8 @@ Sem `--folder`, o programa usa a pasta atual. `--manter-fontes` importa e verifi
 | MDB/ACCDB | Tabelas exportadas por MDB Tools em modo de leitura, com conferência de contagem. Valores para os quais a ferramenta não distingue NULL de texto vazio recebem `$mdb_null_or_empty`. O arquivo Access original também é copiado integralmente em blocos BLOB para o próprio SQLite, preservando os bytes que permitem outra interpretação futura. |
 | JPEG/JPG, PDF, EXE, arquivo sem extensão e demais formatos binários | Blocos de até 4 MiB em `registros.conteudo`, tipo `arquivo_bloco`. Não faz OCR, não executa programas nem transforma imagem/PDF em cadastros. Arquivos vazios também têm representação. |
 
+Em XLS, uma célula formatada como data pode conter um número que não cabe numa data Python. Nessa situação, o importador preserva o registro e o valor em `$excel_serial`, com `$excel_datemode`, `$excel_date_unparsed` e `$excel_date_error`. Números não finitos usam a representação explícita de `cell_value`. Não inventa uma data nem substitui o valor por vazio. Datas aceitas pelo conversor mantêm a representação anterior, inclusive seriais negativos válidos; erros fora dessa conversão e advertências do leitor continuam bloqueando a fonte.
+
 As imagens e o código encontrados fazem parte do acervo, mas não são confundidos com registros de pessoas. O campo `tipo` diferencia essas representações. O total de IDs inclui linhas de texto, registros tabulares e blocos binários; não é uma contagem de pessoas únicas.
 
 Planilhas são importadas pelos dados das células, não por estilos, figuras ou layout. As fontes intactas ficam em `SALVOS`. Campos que exigem representação especial, como BLOB, data, decimal ou erro de célula, usam objetos JSON identificados em vez de conversões silenciosas.
@@ -139,6 +141,17 @@ O resultado terá `scope: selected_pending_excel`; somente os IDs selecionados f
 `child_exit_code: 2` identifica uma exceção tratada pelo filho; `signal_name: SIGSEGV` identifica uma queda nativa. `protocol_error: missing_completion` informa apenas a ausência de conclusão, sem explicar a causa. As exceções tratadas agora incluem `worker_error` com classe, causa conhecida, código de motivo e coordenadas técnicas limitadas. Abas e linhas usam posições a partir de 1; colunas XML seguem a posição do parser. Não são enviados argumentos das exceções, células, nomes das abas ou caminhos privados. JSON inválido, duplicado, fora dos limites ou com campos desconhecidos não é aceito como diagnóstico estruturado.
 
 Motivos como `xlsx_header_not_text`, `xlsx_header_invalid`, `row_exceeds_header`, `xlsx_unreadable` e `xls_diagnostics_present` distinguem políticas de leitura de danos ainda não identificados. O aviso exato de XLS antigo sem modo sob demanda recebe `xls_on_demand_not_supported`; continua bloqueando a conclusão, sem ignorar advertências. O diagnóstico não flexibiliza cabeçalhos, substitui caracteres nem aprova uma leitura parcial.
+
+Se o leitor XLSX continuar sofrendo queda nativa, o verificador oferece um teste opcional com `--xml-backend python`. Essa opção retira o acelerador C do ElementTree somente no processo filho fresco, força `LXML=False` e confere que `defusedxml` continua ativo e que os elementos e construtores efetivamente usados são Python. O parser Expat continua nativo. A seleção é recusada se o acelerador já tiver sido carregado ou se a proteção não puder ser confirmada; não desliga o coletor de lixo nem as proteções de entidades e referências externas.
+
+```bash
+"$PROJETO/.venv-acervo-31216/bin/python" -X faulthandler \
+  "$PROJETO/scripts/verificar_excel_acervo.py" \
+  --database "/mnt/disco/Acervo/Acervo.sqlite" \
+  --xml-backend python
+```
+
+O modo pode ser mais lento. O relatório informa o backend solicitado e o efetivo por fonte; XLS continua com `default`, pois não usa XML. O comportamento padrão do importador permanece o mesmo: a opção é somente um experimento de leitura no verificador. Compare os mesmos arquivos e runtime com o resultado anterior. Uma leitura bem-sucedida nessa rota não identifica a causa de um SIGSEGV nem certifica o banco antigo ou o hardware.
 
 ### Conferência de integridade com falha
 

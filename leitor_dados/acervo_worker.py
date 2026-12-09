@@ -1,6 +1,7 @@
 """Read one XLS/XLSX in a child process; stdout is bounded JSON frames."""
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -27,6 +28,33 @@ def _disable_core_dump():
         pass
 
 
+def _prepare_xml_backend(backend):
+    """Opt-in diagnostic A/B; XML protections remain mandatory in both modes."""
+    if backend == "default":
+        return
+    if backend != "python":
+        raise _failure("Invalid XML diagnostic backend", "invalid_worker_request")
+    loaded = sys.modules.get("xml.etree.ElementTree")
+    if (sys.modules.get("_elementtree") is not None
+            or loaded is not None and getattr(loaded, "Element", None) is not getattr(loaded, "_Element_Py", None)):
+        raise _failure("XML accelerator already imported", "xml_backend_unavailable")
+    # This runs in the fresh child, before importing any Excel/XML reader.
+    # Expat remains native: this isolates one backend, not every native module.
+    sys.modules["_elementtree"] = None
+    os.environ["OPENPYXL_LXML"] = "False"
+    import xml.etree.ElementTree as element_tree
+    import defusedxml.ElementTree as protected_tree
+    from openpyxl.xml import functions
+    if (element_tree.Element is not getattr(element_tree, "_Element_Py", None)
+            or protected_tree._TreeBuilder is not element_tree.TreeBuilder
+            or functions.Element is not element_tree._Element_Py
+            or functions.LXML or not functions.DEFUSEDXML):
+        raise _failure("Protected Python XML backend unavailable", "xml_backend_unavailable")
+    # defusedxml's fresh-module helper removes its temporary None sentinel.
+    # Reinstall it so subsequent lazy imports cannot restore the accelerator.
+    sys.modules["_elementtree"] = None
+
+
 def _frame(record):
     if record.conteudo is not None:
         raise _failure("Excel worker does not transport binary attachments", "binary_transport_unsupported")
@@ -47,12 +75,16 @@ def main():
         if not raw or len(raw) > MAX_REQUEST_BYTES:
             raise _failure("Invalid worker request size", "worker_request_limit")
         request = json.loads(raw)
-        if (not isinstance(request, dict) or set(request) != {"path", "kind", "encoding", "checkpoint"}
+        if (not isinstance(request, dict)
+                or set(request) not in ({"path", "kind", "encoding", "checkpoint"},
+                                        {"path", "kind", "encoding", "checkpoint", "xml_backend"})
                 or request["kind"] not in ("xlsx", "xls") or not isinstance(request["path"], str)
                 or not Path(request["path"]).is_absolute()
                 or not isinstance(request["encoding"], str) or not request["encoding"]
-                or request["checkpoint"] is not None and not isinstance(request["checkpoint"], dict)):
+                or request["checkpoint"] is not None and not isinstance(request["checkpoint"], dict)
+                or request.get("xml_backend", "default") not in ("default", "python")):
             raise _failure("Invalid worker request", "invalid_worker_request")
+        _prepare_xml_backend(request.get("xml_backend", "default") if request["kind"] == "xlsx" else "default")
         from leitor_dados.acervo_readers import read_source
         from leitor_dados.acervo_types import SourceRecord
         ordinal = (request["checkpoint"] or {}).get("ordinal", 0)
