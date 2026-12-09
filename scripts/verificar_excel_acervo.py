@@ -24,11 +24,14 @@ def main(argv=None):
                         help="Verificar somente este ID Excel pendente; pode repetir a opcao ate 100 vezes.")
     parser.add_argument("--xml-backend", choices=("default", "python"), default="default",
                         help="A/B somente de diagnostico: python desativa o acelerador ElementTree e lxml no filho.")
+    parser.add_argument("--private-report", type=Path,
+                        help="Salvar diagnostico privado em NOVO JSON fora da pasta dos dados; nunca sobrescreve.")
     args = parser.parse_args(argv)
     try:
         with _ConsoleProgress() as progress:
             result = check_pending_excel(args.database, source_ids=args.source_id,
-                                         xml_backend=args.xml_backend, progress=progress)
+                                         xml_backend=args.xml_backend, private_report=args.private_report,
+                                         progress=progress)
         return 0 if result["status"] == "passed" else 1
     except KeyboardInterrupt:
         print(json.dumps({"stage": "excel_check_interrupted", "status": "interrupted"}), file=sys.stderr)

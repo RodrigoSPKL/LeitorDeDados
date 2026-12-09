@@ -30,6 +30,21 @@ def _tail(stream):
     return "".join(char if char in "\n\t" or ord(char) >= 32 and ord(char) != 127 else "?" for char in value).strip()
 
 
+def _head_tail(stream):
+    """Opt-in private capture: keep the crash's first frames as well as its end."""
+    stream.flush()
+    stream.seek(0, 2)
+    size = stream.tell()
+    stream.seek(0)
+    raw = stream.read(8192 if size <= 8192 else 4096)
+    if size > 8192:
+        stream.seek(-4096, 2)
+        raw += b"\n[diagnostic middle omitted]\n" + stream.read(4096)
+    value = raw.decode("utf-8", errors="replace")
+    return ("".join(char if char in "\n\t" or ord(char) >= 32 and ord(char) != 127 else "?"
+                    for char in value).strip(), size, size > 8192)
+
+
 def _unique_object(pairs):
     value = {}
     for key, item in pairs:
@@ -58,7 +73,7 @@ def _structured_worker_error(stream):
         return None
 
 
-def _failure(message, process, diagnostics, *, kind="xlsx", protocol=None):
+def _failure(message, process, diagnostics, *, kind="xlsx", protocol=None, diagnostic_head_tail=False):
     details = {"worker": kind, "child_exit_code": process.returncode}
     if process.returncode is not None and process.returncode < 0:
         number = -process.returncode
@@ -67,7 +82,12 @@ def _failure(message, process, diagnostics, *, kind="xlsx", protocol=None):
             details["signal_name"] = signal.Signals(number).name
         except ValueError:
             pass
-    diagnostic = _tail(diagnostics)
+    if diagnostic_head_tail:
+        diagnostic, size, truncated = _head_tail(diagnostics)
+        details.update(diagnostic_bytes=size, diagnostic_truncated=truncated,
+                       diagnostic_layout="head_tail" if truncated else "complete")
+    else:
+        diagnostic = _tail(diagnostics)
     if diagnostic:
         details["diagnostic"] = diagnostic
     worker_error = _structured_worker_error(diagnostics)
@@ -133,7 +153,8 @@ def _record(payload, kind="xlsx"):
     return SourceRecord(value["tabela"], value["tipo"], value["dados"], None, value["checkpoint"])
 
 
-def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None, xml_backend="default"):
+def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None, xml_backend="default",
+                    diagnostic_head_tail=False):
     """Yield complete framed records; release final completion only after exit 0.
 
     The child receives only a source path/parser checkpoint. It never receives
@@ -144,6 +165,8 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None, xml_
         raise AcervoReadError("O leitor isolado aceita somente XLS/XLSX com codificacao valida.")
     if xml_backend not in ("default", "python"):
         raise AcervoReadError("Backend XML de diagnostico invalido.")
+    if type(diagnostic_head_tail) is not bool:
+        raise AcervoReadError("Opcao de diagnostico Excel invalida.")
     if checkpoint is not None and not isinstance(checkpoint, dict):
         raise AcervoReadError("Checkpoint Excel invalido para o leitor isolado.")
     if checkpoint and checkpoint.get("kind", kind) != kind:
@@ -173,7 +196,7 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None, xml_
             except BrokenPipeError:
                 process.wait()
                 raise _failure("O leitor Excel encerrou antes de receber o pedido; fonte preservada.",
-                               process, diagnostics, kind=kind) from None
+                               process, diagnostics, kind=kind, diagnostic_head_tail=diagnostic_head_tail) from None
             while True:
                 prefix = _read_exact(process.stdout, 4)
                 if not prefix:
@@ -216,7 +239,8 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None, xml_
             if (process.returncode != 0 or protocol_error or completion is None
                     or _structured_worker_error(diagnostics) is not None):
                 raise _failure("O leitor Excel falhou; fonte e lotes confirmados preservados.", process, diagnostics,
-                               kind=kind, protocol=protocol_error or ("missing_completion" if completion is None else None))
+                               kind=kind, protocol=protocol_error or ("missing_completion" if completion is None else None),
+                               diagnostic_head_tail=diagnostic_head_tail)
             yield completion
         finally:
             _stop(process)

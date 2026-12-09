@@ -155,6 +155,19 @@ Se o leitor XLSX continuar sofrendo queda nativa, o verificador oferece um teste
 
 O modo pode ser mais lento. O relatório informa o backend solicitado e o efetivo por fonte; XLS continua com `default`, pois não usa XML. Compare os mesmos arquivos e runtime com o resultado anterior. Uma leitura bem-sucedida nessa rota não identifica a causa de um SIGSEGV nem certifica o banco antigo ou o hardware.
 
+Quando uma queda nativa não aparecer no log do sistema, use `--private-report` em um teste direcionado. O destino deve ficar fora da árvore de entrada e ainda não existir. Exemplo com IDs e caminhos fictícios:
+
+```bash
+"$PROJETO/.venv-acervo-31216/bin/python" -X faulthandler \
+  "$PROJETO/scripts/verificar_excel_acervo.py" \
+  --database "/mnt/disco/Acervo/Acervo.sqlite" \
+  --source-id 1 --source-id 2 \
+  --xml-backend python \
+  --private-report "$HOME/.local/state/leitor-dados/diagnosticos/excel-$(date +%Y%m%d-%H%M%S).json"
+```
+
+Essa opção conserva um trecho limitado do diagnóstico do filho em um novo arquivo privado, sem alterar o banco ou as fontes. O trecho inicial também é preservado porque o [faulthandler do Python](https://docs.python.org/3.12/library/faulthandler.html) coloca os frames mais recentes primeiro. O relatório privado pode conter caminhos locais e mensagens de bibliotecas; mantenha-o fora do repositório público. Para compartilhar o resultado, prefira o resumo técnico emitido no terminal, que não imprime o stderr completo. O teste pode continuar retornando código 1 quando uma fonte falha: a existência do relatório não significa aprovação.
+
 O importador também aceita `--xml-backend python` para criar um banco usando a rota testada. O modo fica registrado em `configuracao.xml_backend`; toda retomada deve usar o mesmo valor. Um banco antigo sem essa chave equivale a `default`, sem migração automática. Mudar o backend de qualquer saída existente é recusado antes de carregar ou mover fontes; escolha uma saída nova para uma reconstrução.
 
 ### Conferência de integridade com falha
