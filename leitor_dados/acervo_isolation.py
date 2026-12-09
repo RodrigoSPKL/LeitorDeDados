@@ -10,10 +10,12 @@ import sys
 import tempfile
 
 from .acervo_types import AcervoReadError, SourceRecord
+from .acervo_reader_errors import sanitize_worker_error
 
 
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_FRAME_BYTES = 32 * 1024**2
+MAX_ERROR_LINE_BYTES = 2048
 
 
 def _command():
@@ -28,6 +30,34 @@ def _tail(stream):
     return "".join(char if char in "\n\t" or ord(char) >= 32 and ord(char) != 127 else "?" for char in value).strip()
 
 
+def _unique_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate_key")
+        value[key] = item
+    return value
+
+
+def _structured_worker_error(stream):
+    """Parse only a bounded final JSON line, never traceback text or messages."""
+    stream.flush()
+    stream.seek(0, 2)
+    stream.seek(max(0, stream.tell() - 4096))
+    lines = stream.read(4096).split(b"\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines or not 0 < len(lines[-1]) <= MAX_ERROR_LINE_BYTES:
+        return None
+    try:
+        value = json.loads(lines[-1].decode("utf-8"), object_pairs_hook=_unique_object)
+        if not isinstance(value, dict) or set(value) != {"worker_error"}:
+            return None
+        return sanitize_worker_error(value["worker_error"])
+    except (ValueError, UnicodeError, RecursionError, TypeError):
+        return None
+
+
 def _failure(message, process, diagnostics, *, kind="xlsx", protocol=None):
     details = {"worker": kind, "child_exit_code": process.returncode}
     if process.returncode is not None and process.returncode < 0:
@@ -40,6 +70,9 @@ def _failure(message, process, diagnostics, *, kind="xlsx", protocol=None):
     diagnostic = _tail(diagnostics)
     if diagnostic:
         details["diagnostic"] = diagnostic
+    worker_error = _structured_worker_error(diagnostics)
+    if worker_error is not None:
+        details["worker_error"] = worker_error
     if protocol:
         details["protocol_error"] = protocol
     error = AcervoReadError(message)
@@ -175,7 +208,8 @@ def isolated_source(path, *, kind="xlsx", encoding="auto", checkpoint=None):
                 _stop(process)
             else:
                 process.wait()
-            if process.returncode != 0 or protocol_error or completion is None:
+            if (process.returncode != 0 or protocol_error or completion is None
+                    or _structured_worker_error(diagnostics) is not None):
                 raise _failure("O leitor Excel falhou; fonte e lotes confirmados preservados.", process, diagnostics,
                                kind=kind, protocol=protocol_error or ("missing_completion" if completion is None else None))
             yield completion

@@ -12,6 +12,13 @@ MAX_REQUEST_BYTES = 64 * 1024
 MAX_FRAME_BYTES = 32 * 1024**2
 
 
+def _failure(message, reason):
+    from leitor_dados.acervo_reader_errors import reader_error_details
+    error = ValueError(message)
+    error.details = reader_error_details(error, reason=reason)
+    return error
+
+
 def _disable_core_dump():
     try:
         import resource
@@ -22,12 +29,12 @@ def _disable_core_dump():
 
 def _frame(record):
     if record.conteudo is not None:
-        raise ValueError("Excel worker does not transport binary attachments")
+        raise _failure("Excel worker does not transport binary attachments", "binary_transport_unsupported")
     value = {"tabela": record.tabela, "tipo": record.tipo, "dados": record.dados,
              "conteudo": None, "checkpoint": record.checkpoint}
     payload = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if not 0 < len(payload) <= MAX_FRAME_BYTES:
-        raise ValueError("Excel worker frame exceeds its limit")
+        raise _failure("Excel worker frame exceeds its limit", "worker_frame_limit")
     sys.stdout.buffer.write(struct.pack(">I", len(payload)))
     sys.stdout.buffer.write(payload)
     sys.stdout.buffer.flush()
@@ -38,19 +45,19 @@ def main():
     try:
         raw = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)
         if not raw or len(raw) > MAX_REQUEST_BYTES:
-            raise ValueError("Invalid worker request size")
+            raise _failure("Invalid worker request size", "worker_request_limit")
         request = json.loads(raw)
         if (not isinstance(request, dict) or set(request) != {"path", "kind", "encoding", "checkpoint"}
                 or request["kind"] not in ("xlsx", "xls") or not isinstance(request["path"], str)
                 or not Path(request["path"]).is_absolute()
                 or not isinstance(request["encoding"], str) or not request["encoding"]
                 or request["checkpoint"] is not None and not isinstance(request["checkpoint"], dict)):
-            raise ValueError("Invalid worker request")
+            raise _failure("Invalid worker request", "invalid_worker_request")
         from leitor_dados.acervo_readers import read_source
         from leitor_dados.acervo_types import SourceRecord
         ordinal = (request["checkpoint"] or {}).get("ordinal", 0)
         if type(ordinal) is not int or ordinal < 0:
-            raise ValueError("Invalid worker ordinal")
+            raise _failure("Invalid worker ordinal", "worker_ordinal_invalid")
         with closing(read_source(Path(request["path"]), kind=request["kind"], encoding=request["encoding"],
                                  checkpoint=request["checkpoint"])) as records:
             for record in records:
@@ -67,7 +74,9 @@ def main():
     except Exception as error:
         # Do not print exception args or source cell contents. Native crashes are
         # described by -X faulthandler on stderr, which never carries the protocol.
-        print(json.dumps({"worker_error": type(error).__name__}), file=sys.stderr, flush=True)
+        from leitor_dados.acervo_reader_errors import worker_error_details
+        print(json.dumps({"worker_error": worker_error_details(error)}, ensure_ascii=True),
+              file=sys.stderr, flush=True)
         return 2
 
 

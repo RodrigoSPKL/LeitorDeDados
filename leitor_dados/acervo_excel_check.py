@@ -12,12 +12,14 @@ from .acervo_diagnostics import _header, _identity, _real, _sidecars
 from .acervo_import import APPLICATION_ID, LOCK_NAME, _lock, _signature
 from .acervo_isolation import isolated_source
 from .acervo_types import AcervoReadError
+from .acervo_reader_errors import sanitize_worker_error
 
 
 REASONS = frozenset({"invalid_database_header", "foreign_database", "sidecar_present",
                      "wal_or_unknown_mode", "invalid_control_tables", "invalid_configuration",
                      "invalid_progress_callback", "unsafe_source_root", "database_changed",
-                     "configuration_changed", "unsafe_source_path", "source_changed", "source_incomplete"})
+                     "configuration_changed", "unsafe_source_path", "source_changed", "source_incomplete",
+                     "invalid_source_selection", "source_not_pending"})
 
 
 class AcervoExcelCheckError(ValueError):
@@ -41,6 +43,9 @@ def technical_error(error):
             value = details.get(name)
             if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_]{1,64}", value):
                 result[name] = value
+        worker_error = sanitize_worker_error(details.get("worker_error"))
+        if worker_error is not None:
+            result["worker_error"] = worker_error
     return result
 
 
@@ -88,7 +93,7 @@ def _settings(connection):
     return result
 
 
-def check_pending_excel(database, *, progress=None):
+def check_pending_excel(database, *, source_ids=None, progress=None):
     """Preflight whole incomplete XLS/XLSX using workers from this interpreter.
 
     Only small control tables are read from the old database. The original
@@ -96,6 +101,12 @@ def check_pending_excel(database, *, progress=None):
     """
     if progress is not None and not callable(progress):
         raise AcervoExcelCheckError("Callback de progresso invalido.", reason="invalid_progress_callback")
+    if source_ids is not None:
+        if (not isinstance(source_ids, (list, tuple, set, frozenset)) or not 1 <= len(source_ids) <= 100
+                or any(type(value) is not int or not 0 < value <= 2**63 - 1 for value in source_ids)):
+            raise AcervoExcelCheckError("Selecione ate 100 IDs positivos de fontes.",
+                                        reason="invalid_source_selection")
+        source_ids = sorted(set(source_ids))
     database = _real(database)
     before = _database_identity(database)
     # Read only enough control metadata to locate the lock belonging to the
@@ -118,7 +129,8 @@ def check_pending_excel(database, *, progress=None):
             progress({"stage": stage, **values})
 
     report = {"status": "passed", "python": sys.version.split()[0], "sources": [],
-              "checked": 0, "passed": 0, "failed": 0}
+              "checked": 0, "passed": 0, "failed": 0,
+              "scope": "pending_excel" if source_ids is None else "selected_pending_excel"}
     with _lock(root / LOCK_NAME):
         if _database_identity(database) != before:
             raise AcervoExcelCheckError("Banco mudou antes da verificacao; leitura interrompida.",
@@ -128,10 +140,15 @@ def check_pending_excel(database, *, progress=None):
             if settings != initial:
                 raise AcervoExcelCheckError("Configuracao mudou antes da verificacao.",
                                             reason="configuration_changed")
-            sources = connection.execute("SELECT id,caminho,formato,assinatura FROM fontes "
-                                         "WHERE estado='importando' AND formato IN ('xls','xlsx') "
-                                         "ORDER BY id").fetchall()
-        emit("excel_check_starting", sources=len(sources), python=report["python"])
+            statement = ("SELECT id,caminho,formato,assinatura FROM fontes "
+                         "WHERE estado='importando' AND formato IN ('xls','xlsx')")
+            if source_ids is not None:
+                statement += " AND id IN (" + ",".join("?" for _ in source_ids) + ")"
+            sources = connection.execute(statement + " ORDER BY id", source_ids or ()).fetchall()
+            if source_ids is not None and {source[0] for source in sources} != set(source_ids):
+                raise AcervoExcelCheckError("Um ID selecionado nao e uma fonte Excel pendente.",
+                                            reason="source_not_pending")
+        emit("excel_check_starting", sources=len(sources), python=report["python"], scope=report["scope"])
         for source_id, relative, kind, saved_signature in sources:
             entry = {"source_id": source_id, "format": kind, "rows": 0, "status": "failed"}
             emit("excel_checking", source_id=source_id, format=kind)

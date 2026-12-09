@@ -125,6 +125,21 @@ FERRAMENTA_UV="$PROJETO/.venv-acervo/bin/uv"
 
 O verificador lê somente os controles do banco e percorre integralmente os XLS/XLSX que ficaram `importando`, a partir do início. Usa o processo filho isolado, conta registros e mostra IDs e códigos técnicos, sem imprimir células ou nomes das fontes. Não insere cadastros nem move arquivos. O heartbeat indica que a operação continua aberta, sem certificar avanço da leitura. Uma planilha só passa após a conclusão completa e saída limpa do filho. Planilhas aprovadas em outro runtime não certificam os CSV/TXT, o SQLite antigo ou o hardware. Uma falha nativa exige investigação; trocar o runtime é um teste, não prova da causa.
 
+Para selecionar fontes pendentes específicas, repita `--source-id`. Exemplo com IDs fictícios:
+
+```bash
+"$PROJETO/.venv-acervo-31216/bin/python" -X faulthandler \
+  "$PROJETO/scripts/verificar_excel_acervo.py" \
+  --database "/mnt/disco/Acervo/Acervo.sqlite" \
+  --source-id 1 --source-id 2
+```
+
+O resultado terá `scope: selected_pending_excel`; somente os IDs selecionados foram examinados. IDs inexistentes ou que não sejam Excel pendente são recusados antes de abrir fontes. Sem o filtro, o escopo é `pending_excel`.
+
+`child_exit_code: 2` identifica uma exceção tratada pelo filho; `signal_name: SIGSEGV` identifica uma queda nativa. `protocol_error: missing_completion` informa apenas a ausência de conclusão, sem explicar a causa. As exceções tratadas agora incluem `worker_error` com classe, causa conhecida, código de motivo e coordenadas técnicas limitadas. Abas e linhas usam posições a partir de 1; colunas XML seguem a posição do parser. Não são enviados argumentos das exceções, células, nomes das abas ou caminhos privados. JSON inválido, duplicado, fora dos limites ou com campos desconhecidos não é aceito como diagnóstico estruturado.
+
+Motivos como `xlsx_header_not_text`, `xlsx_header_invalid`, `row_exceeds_header`, `xlsx_unreadable` e `xls_diagnostics_present` distinguem políticas de leitura de danos ainda não identificados. O aviso exato de XLS antigo sem modo sob demanda recebe `xls_on_demand_not_supported`; continua bloqueando a conclusão, sem ignorar advertências. O diagnóstico não flexibiliza cabeçalhos, substitui caracteres nem aprova uma leitura parcial.
+
 ### Conferência de integridade com falha
 
 Uma falha de `quick_check` bloqueia as movimentações. O importador grava as mensagens e códigos em um relatório novo dentro de `backup/diagnostico-acervo`, além de exibi-los no evento `database_integrity_failed`. A leitura do resultado é incremental, e o primeiro erro já interrompe a aprovação. Falha ao gravar o relatório não apaga a evidência original. Versões anteriores exibiam somente a mensagem genérica, descartando os detalhes retornados pelo SQLite.

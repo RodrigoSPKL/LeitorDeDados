@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 
 from .acervo_types import AcervoReadError, SourceRecord, cell_value, record_data
+from .acervo_reader_errors import reader_error_details
 
 
 MAX_ROW_CHARS = 16 * 1024**2
@@ -170,7 +171,15 @@ def _iter_xls(path, encoding, checkpoint):
             diagnostics.flush()
             diagnostics.seek(0, os.SEEK_END)
             if diagnostics.tell():
-                raise AcervoReadError("O leitor XLS emitiu diagnostico; confira a integridade da planilha.")
+                length = diagnostics.tell()
+                diagnostics.seek(0)
+                warning = diagnostics.read(256)
+                reason = ("xls_on_demand_not_supported" if length <= 256 and warning.strip() ==
+                          "*** WARNING: on_demand is not supported for this Excel version."
+                          else "xls_diagnostics_present")
+                failure = AcervoReadError("O leitor XLS emitiu diagnostico; confira a integridade da planilha.")
+                failure.details = reader_error_details(failure, reason=reason)
+                raise failure
             yield _control("xls", sheet=workbook.nsheets, row=0)
         finally:
             workbook.release_resources()
@@ -370,4 +379,6 @@ def iter_legacy(path, *, kind, encoding="auto", checkpoint=None):
         raise
     except Exception as error:
         # Library exceptions can contain actual cells or source row values.
-        raise AcervoReadError(f"Falha ao ler {kind.upper()} ({type(error).__name__}); fonte preservada.") from None
+        failure = AcervoReadError(f"Falha ao ler {kind.upper()} ({type(error).__name__}); fonte preservada.")
+        failure.details = reader_error_details(error, reason="legacy_unreadable")
+        raise failure from None

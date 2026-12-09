@@ -20,10 +20,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", type=Path, required=True,
                         help="Banco original existente; somente os controles sao consultados.")
+    parser.add_argument("--source-id", type=int, action="append",
+                        help="Verificar somente este ID Excel pendente; pode repetir a opcao ate 100 vezes.")
     args = parser.parse_args(argv)
     try:
         with _ConsoleProgress() as progress:
-            result = check_pending_excel(args.database, progress=progress)
+            result = check_pending_excel(args.database, source_ids=args.source_id, progress=progress)
         return 0 if result["status"] == "passed" else 1
     except KeyboardInterrupt:
         print(json.dumps({"stage": "excel_check_interrupted", "status": "interrupted"}), file=sys.stderr)
