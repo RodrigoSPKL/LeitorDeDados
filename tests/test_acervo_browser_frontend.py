@@ -102,6 +102,14 @@ const context = {
     }
     assert.equal(path, '/api/portal/acervo/records');
     assert.equal(body.limit, 25);
+    if (mode === 'empty-text') {
+      const empty = (id, data_preview = '{"texto":""}', extra = {}) => ({...record(sources[0], id), data_preview, ...extra});
+      return ok({source: sources[0], records: !body.after_id ? [empty(101), empty(102, ' { "texto": "" } ')] : [
+        empty(103), empty(104, '{"texto":"","outro":"FICTITIOUS_VALUE"}'), empty(105, '{"texto":" "}'),
+        empty(106, '{"texto":'), empty(107, '{"texto":""}', {text_truncated: true}),
+        empty(108, '{"texto":""}', {binary_bytes: 20}), empty(109, '{"texto":"0"}'),
+      ], has_more: !body.after_id, next_after_id: !body.after_id ? 102 : null});
+    }
     if (denyNext) { denyNext = false; signedIn = false; return error(401, 'Entre com sua chave.'); }
     if (body.source_id === 3) return error(503, 'Este trecho está indisponível. Escolha outra fonte ou outro ID.');
     const source = sources.find(source => source.id === body.source_id);
@@ -160,6 +168,24 @@ async function login() { get('access-key').value = 'FICTITIOUS_ACCESS_KEY_ONLY';
     assert.ok(calls.every(call => !call.path.includes('?')));
     await fire('people-tab'); assert.equal(get('acervo-view').hidden, true);
     await fire('acervo-tab'); assert.equal(get('acervo-view').hidden, false);
+  }
+  if (mode === 'empty-text') {
+    await choose(1);
+    assert.equal(get('acervo-record-list').children.length, 0);
+    assert.match(get('acervo-records-summary').textContent, /2 registros com texto vazio ocultos/);
+    assert.equal(get('acervo-records-pagination').hidden, false);
+    assert.equal(get('acervo-records-next').disabled, false);
+    await fire('acervo-records-next');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 102);
+    assert.equal(get('acervo-record-list').children.length, 6);
+    assert.doesNotMatch(get('acervo-record-list').textContent, /Registro 103/);
+    for (const id of [104, 105, 106, 107, 108, 109]) assert.match(get('acervo-record-list').textContent, new RegExp('Registro ' + id));
+    assert.match(get('acervo-records-summary').textContent, /6 registros neste trecho/);
+    assert.match(get('acervo-records-summary').textContent, /1 registro com texto vazio oculto/);
+    assert.equal(get('acervo-records-next').disabled, true);
+    await fire('acervo-records-previous');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 0);
+    assert.equal(get('acervo-record-list').children.length, 0);
   }
   if (mode === 'stale') {
     holdNext = true; await choose(1);
@@ -242,6 +268,9 @@ class AcervoBrowserFrontendTests(unittest.TestCase):
 
     def test_acervo_only_mode_uses_the_real_login_without_a_people_index(self):
         self.run_mode("auth")
+
+    def test_empty_text_records_are_hidden_without_losing_the_server_cursor_or_other_content(self):
+        self.run_mode("empty-text")
 
 
 if __name__ == "__main__":

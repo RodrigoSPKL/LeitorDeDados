@@ -4,7 +4,7 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 
 ## Verificações realizadas
 
-**723 testes distintos foram verificados: 713 passaram e 10 foram ignorados** no Windows: seis exigem links simbólicos indisponíveis neste ambiente, três exigem SIGSEGV POSIX e um exige CPython 3.12/Linux com alocador de depuração. A execução completa cobriu 721 casos; os módulos atualizados do navegador de fontes e da interface foram conferidos separadamente, incluindo duas regressões adicionais. Também foram executadas as verificações por CLI e HTTP abaixo.
+**724 testes distintos foram verificados: 714 passaram e 10 foram ignorados** no Windows: seis exigem links simbólicos indisponíveis neste ambiente, três exigem SIGSEGV POSIX e um exige CPython 3.12/Linux com alocador de depuração. A execução completa cobriu 721 casos; os módulos atualizados do navegador de fontes e da interface foram conferidos separadamente, incluindo três regressões adicionais. Também foram executadas as verificações por CLI e HTTP abaixo.
 
 - Testes automatizados de importação CSV/JSONL, normalização, zeros iniciais, lotes, fontes mistas, falhas e publicação de versões.
 - Testes de descoberta e extração recursiva ZIP, ZIP64 e TAR com gzip/bzip2/xz; cache, diretórios aninhados, preservação dos originais, limites de expansão, metadados e caminhos inválidos.
@@ -49,6 +49,8 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 A inspeção visual da interface original do catálogo não foi concluída: a ferramenta de automação interrompeu a execução porque não conseguiu confirmar o endereço atual do navegador com segurança. Isso não afetou os testes HTTP ou as operações SQLite. O novo portal independente foi posteriormente inspecionado no Chrome, conforme descrito acima.
 
 ## Repetir os testes
+
+Ocultação de texto vazio na tela: uma regressão executa os scripts reais e confere página inteiramente composta por `{"texto":""}`, avanço pelo cursor original do servidor e retorno à página anterior. Texto com espaços, outros campos, JSON inválido, prévia truncada e conteúdo binário continuam exibidos. A contagem visível informa os itens ocultos e não altera os contadores do banco. Os nove testes da interface do portal passaram no Windows e Linux/WSL; não há consulta SQL nova nem remoção de registros.
 
 Análise do acervo por fonte: 17 regressões do serviço conferem paginação entre lotes intercalados, limites, repetidos, busca de fontes, prévias JSON/texto e metadados binários. O plano das consultas usa a chave primária de `registros` com limite inferior já ajustado ao cursor, sem varredura por `fonte_id`, contagem global, OFFSET ou índice novo. Uma árvore de registros fictícia realmente corrompida mantém os controles disponíveis e gera erro controlado ao ler a página afetada. Lacunas e fonte divergente no lote não são tratadas como página vazia. Identidade do banco fixada entre consultas, limite de tamanho SQLite, orçamento de intervalos, timeout cooperativo, esquema, sidecars e arquivo ausente foram conferidos sem alterar os bytes da origem.
 

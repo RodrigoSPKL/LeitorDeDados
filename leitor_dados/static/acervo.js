@@ -181,6 +181,14 @@
     showSource(state.source);
     loadRecords(sourceId, 0, 0);
   }
+  function emptyTextRecord(record) {
+    if (record.text_truncated || record.binary_bytes || typeof record.data_preview !== 'string' || record.data_preview.length > 8192) return false;
+    try {
+      const data = JSON.parse(record.data_preview);
+      return data !== null && typeof data === 'object' && !Array.isArray(data) &&
+        Object.keys(data).length === 1 && Object.prototype.hasOwnProperty.call(data, 'texto') && data.texto === '';
+    } catch (_error) { return false; }
+  }
   function recordCard(record) {
     const card = node('article', 'archive-record');
     const heading = node('div', 'archive-record-heading');
@@ -226,7 +234,10 @@
       const result = await response.json();
       if (!current('records', request) || !state.source || state.source.id !== sourceId) return;
       if (result.source) showSource(result.source);
-      const records = Array.isArray(result.records) ? result.records : [];
+      const fetchedRecords = Array.isArray(result.records) ? result.records : [];
+      const records = fetchedRecords.filter(record => !emptyTextRecord(record));
+      const hiddenCount = fetchedRecords.length - records.length;
+      const hiddenSummary = hiddenCount ? count(hiddenCount) + (hiddenCount === 1 ? ' registro com texto vazio oculto.' : ' registros com texto vazio ocultos.') : '';
       state.page = page; state.next = result.has_more ? integer(result.next_after_id, true) : null;
       state.history[page] = after;
       $('acervo-record-list').replaceChildren(...records.map(recordCard));
@@ -234,10 +245,11 @@
       $('acervo-records-page').textContent = 'Trecho ' + count(page + 1);
       $('acervo-records-previous').disabled = page === 0;
       $('acervo-records-next').disabled = state.next === null;
-      $('acervo-records-summary').textContent = records.length ? count(records.length) + ' registros neste trecho. Os IDs podem ter intervalos entre as fontes.' :
-        result.scan_limited ? 'Nenhum registro neste trecho. Continue para examinar os próximos intervalos.' : 'Nenhum registro encontrado depois deste ID nesta fonte.';
+      $('acervo-records-summary').textContent = records.length ? count(records.length) + ' registros neste trecho. Os IDs podem ter intervalos entre as fontes.' + (hiddenSummary ? ' ' + hiddenSummary : '') :
+        hiddenCount ? hiddenSummary + (state.next !== null ? ' Use Próximo trecho para continuar.' : ' Nenhum registro com conteúdo para exibir neste trecho.') :
+          result.scan_limited ? 'Nenhum registro neste trecho. Continue para examinar os próximos intervalos.' : 'Nenhum registro encontrado depois deste ID nesta fonte.';
       if (result.scan_limited) notice('acervo-records-notice', 'A leitura deste trecho foi limitada. Use Próximo trecho para continuar.');
-      $('acervo-live-status').textContent = count(records.length) + ' registros exibidos da fonte ' + sourceId + '.';
+      $('acervo-live-status').textContent = count(records.length) + ' registros exibidos da fonte ' + sourceId + '.' + (hiddenSummary ? ' ' + hiddenSummary : '');
     } catch (error) {
       if (!current('records', request) || error.name === 'AbortError') return;
       handleError(error, 'acervo-records-notice', () => loadRecords(sourceId, after, page));
