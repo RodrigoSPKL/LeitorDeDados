@@ -250,6 +250,12 @@ async function waitFor(predicate) {
   vm.runInNewContext(fs.readFileSync(portalPath, 'utf8'), context, {filename: portalPath});
   vm.runInNewContext(fs.readFileSync(archivePath, 'utf8'), context, {filename: archivePath});
   await settle();
+  for (const id of ['hero-title', 'acervo-integrity', 'acervo-global-title', 'acervo-search-index',
+      'acervo-index-title', 'acervo-index-state', 'acervo-index-refresh', 'acervo-index-description',
+      'acervo-index-bar', 'acervo-index-coverage', 'acervo-index-counts', 'acervo-index-warning',
+      'acervo-index-prepare', 'acervo-global-status', 'acervo-global-position']) {
+    assert.equal(elements.has(id), false, 'Removed presentation must not remain in the HTML: ' + id);
+  }
   if (mode === 'disabled') {
     assert.equal(calls.length, 1);
     assert.equal(get('view-switcher').hidden, true);
@@ -265,12 +271,12 @@ async function waitFor(predicate) {
     await login();
   }
   assert.match(get('acervo-total-records').textContent, /503\.012\.345/);
-  assert.equal(get('acervo-integrity').hidden, false);
   if (mode === 'cleaned-partial') {
-    assert.match(get('acervo-integrity').textContent, /55 IDs ilegíveis/);
+    assert.doesNotMatch(get('acervo-view').textContent, /55 IDs ilegíveis/);
     await fire('session-button');
-    assert.equal(get('acervo-integrity').hidden, true);
-    assert.doesNotMatch(get('acervo-integrity').textContent, /55/);
+    assert.equal(get('acervo-total-records').textContent, '—');
+    assert.equal(get('acervo-total-sources').textContent, '—');
+    assert.equal(get('acervo-source-list').children.length, 0);
     return;
   }
   if (mode === 'hidden-sources') {
@@ -469,12 +475,12 @@ async function waitFor(predicate) {
     assert.match(get('acervo-global-counts').textContent, /3 linhas auxiliares ocultas/);
     assert.match(get('acervo-global-records').textContent, /Fonte 2 · Fictitious second/);
     assert.match(get('acervo-global-records').textContent, /<script>PRIVATE_FAKE_VALUE<\/script>/);
-    assert.match(get('acervo-global-position').textContent, /60%/);
+    assert.equal(get('acervo-global-bar').value, 60);
     assert.equal(get('acervo-global-resume').textContent, 'Próximos resultados');
     await fire('acervo-global-resume');
     await waitFor(() => globalCalls().length === 5 && get('acervo-global-pause').hidden);
     assert.equal(get('acervo-global-records').children.length, 0);
-    assert.match(get('acervo-global-status').textContent, /Fim da busca disponível/);
+    assert.match(get('acervo-global-counts').textContent, /0 resultados nesta página/);
     assert.equal(get('acervo-global-resume').hidden, true);
     assert.ok(globalCalls().every(call => call.body.q === 'GLOBAL_NEEDLE' && !call.path.includes('?')));
   }
@@ -484,7 +490,7 @@ async function waitFor(predicate) {
     const pending = globalCalls()[1];
     await fire('acervo-global-pause');
     assert.equal(pending.signal.aborted, true);
-    assert.match(get('acervo-global-status').textContent, /Busca pausada/);
+    assert.equal(get('acervo-global-pause').hidden, true);
     assert.equal(get('acervo-global-resume').hidden, false);
     const releaseOld = globalRelease;
     await fire('acervo-global-resume');
@@ -501,7 +507,6 @@ async function waitFor(predicate) {
     assert.equal(get('acervo-global-records').children.length, 0);
     assert.equal(get('acervo-global-gaps').hidden, false);
     assert.match(get('acervo-global-gaps').textContent, /1–2\.000/);
-    assert.match(get('acervo-global-status').textContent, /trechos que não puderam ser lidos/);
     assert.match(get('acervo-global-counts').textContent, /3 linhas auxiliares ocultas/);
     await globalSearch('all-excluded');
     await waitFor(() => globalCalls().length === 4 && get('acervo-global-pause').hidden);
@@ -515,7 +520,7 @@ async function waitFor(predicate) {
     await waitFor(() => get('acervo-global-notice').hidden === false);
     assert.equal(globalCalls().length, 1, 'No loop when a server cursor fails to advance');
     assert.equal(get('acervo-global-resume').hidden, true);
-    assert.match(get('acervo-global-status').textContent, /posição válida/);
+    assert.match(get('acervo-global-notice').textContent, /posição recebida/);
     for (const query of ['MISMATCH', 'OUTSIDE']) {
       const previous = globalCalls().length;
       await globalSearch(query);
@@ -554,8 +559,7 @@ async function waitFor(predicate) {
     assert.equal(get('access-key').value, '');
   }
   if (mode === 'global-index-ready') {
-    assert.equal(get('acervo-search-index').hidden, false);
-    assert.match(get('acervo-index-state').textContent, /Índice preparado/);
+    assert.equal(get('acervo-search-mode').textContent, 'Busca indexada');
     await globalSearch('INDEXED');
     await waitFor(() => globalCalls().length === 2 && get('acervo-global-pause').hidden);
     assert.deepEqual(globalCalls().map(call => call.body.after_id), [0, 5000]);
@@ -563,44 +567,43 @@ async function waitFor(predicate) {
     assert.match(get('acervo-global-counts').textContent, /3 candidatos do índice examinados/);
     assert.doesNotMatch(get('acervo-global-counts').textContent, /40\.000 registros examinados/);
     assert.equal(get('acervo-global-bar').hidden, true);
-    assert.match(get('acervo-global-status').textContent, /Fim da busca no índice/);
+    assert.equal(get('acervo-global-resume').hidden, true);
     assert.equal(get('acervo-search-mode').textContent, 'Busca indexada');
     holdOverview = true;
-    await fire('acervo-index-refresh');
+    await fire('people-tab'); await fire('acervo-tab');
     assert.equal(metadataReleases.length, 1);
     await fire('session-button'); metadataReleases[0](); await settle();
-    assert.equal(get('acervo-search-index').hidden, true);
-    assert.equal(get('acervo-index-counts').textContent, '');
-    assert.equal(get('acervo-index-coverage').textContent, '');
-    assert.equal(get('acervo-index-refresh').disabled, false);
+    assert.equal(get('acervo-global-counts').textContent, '');
+    assert.equal(get('acervo-total-records').textContent, '—');
+    assert.equal(get('acervo-global-records').children.length, 0);
+    assert.equal(get('acervo-source-list').children.length, 0);
   }
   if (mode === 'global-index-partial') {
-    assert.match(get('acervo-index-state').textContent, /Preparação em andamento/);
-    assert.match(get('acervo-index-coverage').textContent, /40%/);
+    assert.equal(get('acervo-search-mode').textContent, 'Busca indexada');
     await globalSearch('PREFIX');
     await waitFor(() => globalCalls().length === 1 && get('acervo-global-pause').hidden);
     assert.equal(get('acervo-global-records').children.length, 0);
-    assert.match(get('acervo-global-status').textContent, /parte indexada/);
-    assert.equal(get('acervo-index-warning').hidden, false);
+    assert.match(get('acervo-global-counts').textContent, /0 candidatos do índice examinados/);
+    assert.equal(get('acervo-global-resume').hidden, true);
+    assert.equal(get('acervo-global-bar').hidden, true);
     indexState = 'partial'; indexLast = 10000;
-    const before = calls.length;
-    await fire('acervo-index-refresh');
-    assert.equal(calls.length, before + 1, 'Index progress refreshes only on request');
-    assert.match(get('acervo-index-coverage').textContent, /100%/);
-    assert.match(get('acervo-index-warning').textContent, /trechos indisponíveis/);
+    const statusCalls = calls.filter(call => call.path === '/api/portal/acervo/status').length;
     await globalSearch('GAPS');
     await waitFor(() => globalCalls().length === 3 && get('acervo-global-pause').hidden);
-    assert.match(get('acervo-global-status').textContent, /resultados ainda podem estar incompletos/);
-    assert.equal(get('acervo-index-warning').hidden, false);
-    assert.match(get('acervo-index-counts').textContent, /9\.900 registros indexados/);
+    assert.deepEqual(globalCalls().map(call => call.body.after_id), [0, 0, 5000]);
+    assert.equal(get('acervo-global-records').children.length, 1);
+    assert.match(get('acervo-global-counts').textContent, /3 candidatos do índice examinados/);
+    assert.doesNotMatch(get('acervo-global-counts').textContent, /busca concluída|todos os registros/i);
+    assert.equal(calls.filter(call => call.path === '/api/portal/acervo/status').length, statusCalls,
+      'Fresh queries update their internal index state without polling a presentation panel');
   }
   if (mode === 'global-index-missing') {
-    assert.equal(get('acervo-index-prepare').hidden, false);
+    assert.equal(get('acervo-search-mode').textContent, 'Busca indexada');
     await globalSearch('ab');
     assert.equal(globalCalls().length, 0);
     assert.match(get('acervo-global-notice').textContent, /3 a 256/);
     for (const state of ['missing', 'stale', 'unavailable']) {
-      indexState = state; await fire('acervo-index-refresh');
+      indexState = state;
       const before = globalCalls().length;
       await globalSearch('MISSING-' + state);
       await waitFor(() => globalCalls().length === before + 1 && get('acervo-global-pause').hidden);
@@ -610,12 +613,12 @@ async function waitFor(predicate) {
       assert.equal(calls.filter(call => call.path.endsWith('/records')).length, 0, 'No raw record scan fallback');
     }
     indexState = 'building'; indexLast = 2000;
-    await fire('acervo-index-refresh');
-    assert.equal(get('acervo-global-resume').hidden, false);
-    await fire('acervo-global-resume');
+    await globalSearch('PREFIX');
     await waitFor(() => globalCalls().length === 4 && get('acervo-global-pause').hidden);
-    assert.match(get('acervo-global-status').textContent, /parte indexada/);
-    indexState = 'ready'; indexLast = 10000; await fire('acervo-index-refresh');
+    assert.match(get('acervo-global-counts').textContent, /0 candidatos do índice examinados/);
+    assert.equal(get('acervo-global-records').children.length, 0);
+    assert.equal(globalCalls().at(-1).body.after_id, 0);
+    indexState = 'ready'; indexLast = 10000;
     await globalSearch('LEGACY');
     await waitFor(() => globalCalls().length === 5 && get('acervo-global-pause').hidden);
     assert.match(get('acervo-global-notice').textContent, /resposta não corresponde/);
@@ -700,16 +703,16 @@ class AcervoBrowserFrontendTests(unittest.TestCase):
     def test_indexed_search_reports_candidate_work_and_clears_index_metadata_on_logout(self):
         self.run_mode("global-index-ready")
 
-    def test_index_building_and_partial_coverage_remain_explicit_when_a_query_finishes(self):
+    def test_index_building_and_partial_queries_keep_cursors_without_rendering_technical_panels(self):
         self.run_mode("global-index-partial")
 
-    def test_missing_index_never_falls_back_to_scanning_and_manual_refresh_unblocks_prepared_search(self):
+    def test_missing_index_never_falls_back_to_scanning_and_a_fresh_query_uses_prepared_search(self):
         self.run_mode("global-index-missing")
 
     def test_expired_indexed_search_keeps_its_mode_and_candidate_cursor_after_login(self):
         self.run_mode("global-index-auth")
 
-    def test_cleanup_unreadable_origin_warning_survives_verified_target_and_clears_on_logout(self):
+    def test_cleanup_metadata_is_not_rendered_and_private_records_clear_on_logout(self):
         self.run_mode("cleaned-partial")
 
     def test_source_pages_with_only_hidden_sources_keep_the_server_continuation(self):

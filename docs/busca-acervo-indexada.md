@@ -49,7 +49,7 @@ HD="/run/media/rodrigo/12TB"
 
 `--acervo-index` é opcional se o índice tiver o nome padrão. A configuração equivalente é `PORTAL_ACERVO_INDEX`. Os parâmetros da pesquisa de pessoas permanecem independentes.
 
-No Windows, mantenha o túnel SSH aberto e acesse `http://127.0.0.1:18080/`. Use `Ctrl+F5` depois de atualizar o código. Na aba **Analisar fontes**, o quadro do índice mostra sua preparação; **Atualizar estado** consulta os contadores atuais. Não é necessário reiniciar o portal a cada lote da indexação.
+No Windows, mantenha o túnel SSH aberto e acesse `http://127.0.0.1:18080/`. Use `Ctrl+F5` depois de atualizar o código. Na aba **Analisar fontes**, faça a consulta pelo campo de busca. Os contadores técnicos da preparação permanecem na API autenticada e no terminal do indexador; o painel técnico foi retirado da interface. Uma nova pesquisa consulta os lotes disponíveis naquele momento, sem reiniciar o portal a cada lote.
 
 A consulta pode usar o prefixo já confirmado enquanto o índice cresce. Até ele terminar, a ausência de um resultado não significa ausência no restante do acervo. Repita a busca depois que a cobertura avançar. O estado `partial` significa preparação terminada com intervalos que não puderam ser indexados; esse aviso permanece mesmo em consultas sem resultados.
 
@@ -66,7 +66,7 @@ Zeros iniciais são preservados. A pesquisa continua literal, sem diferenciar ma
 
 Expressões FTS são construídas de termos literais delimitados e nunca recebem operadores digitados pelo usuário. A expressão usa no máximo 64 termos necessários; o texto completo sempre é conferido no registro candidato. Linhas com volume numérico excepcional recebem uma marcação para verificação adicional, sem perder possíveis correspondências por um limite de extração.
 
-Cada janela examina até 500 candidatos, com prazo cooperativo de cinco segundos. A tela mostra esses candidatos, separadamente da cobertura da preparação; não anuncia que uma consulta releu os 503 milhões de itens. Há continuação quando candidatos não confirmados ainda restam. A espera física por disco pode ultrapassar um prazo cooperativo.
+Cada janela examina até 500 candidatos, com prazo cooperativo de cinco segundos. A tela mantém contadores e controles dos resultados; os metadados de cobertura permanecem na API e nos logs. Há continuação quando candidatos não confirmados ainda restam. A espera física por disco pode ultrapassar um prazo cooperativo.
 
 O índice usa WAL e transações com `synchronous=FULL`, permitindo consultas aos lotes já confirmados durante a construção. Não executa uma otimização integral demorada nem uma nova varredura de integridade do original ao finalizar. Configuração, estrutura e identidade da origem são conferidas; isso não transforma um banco de origem corrompido em íntegro.
 

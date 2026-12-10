@@ -38,7 +38,7 @@ O progresso informa `processed_rows`, `kept_rows`, `removed_rows`, cada motivo d
 
 Depois da cópia, a etapa `verifying_clean_database` executa uma verificação SQLite obrigatória. No Linux x86_64, o comando tenta acelerar leituras descendentes com o helper existente de prefetch, em uma thread de leitura do próprio processo. Não precisa de `sudo`. Se essa aceleração falhar, a verificação continua; ela nunca é dispensada. `--sem-prefetch` desativa somente a aceleração opcional. A etapa pode continuar demorada em um HD; o heartbeat informa seu andamento.
 
-Só utilize a saída após `clean_complete` ou `clean_database_ready`. O estado `partial` significa que a cópia foi verificada, mas existem intervalos da origem que não foram copiados. A tela mantém esse aviso. Uma cópia estruturalmente válida não comprova recuperação completa de uma origem corrompida, conforme as [limitações de recuperação do SQLite](https://www.sqlite.org/recovery.html).
+Só utilize a saída após `clean_complete` ou `clean_database_ready`. O estado `partial` significa que a cópia foi verificada, mas existem intervalos da origem que não foram copiados. Esses dados continuam disponíveis no relatório e na API autenticada; o banner técnico foi retirado da tela. Uma cópia estruturalmente válida não comprova recuperação completa de uma origem corrompida, conforme as [limitações de recuperação do SQLite](https://www.sqlite.org/recovery.html).
 
 Se precisar aplicar outra limpeza sobre uma cópia que já era parcial, use novamente o banco original preservado. O comando recusa essa origem parcial, para não perder a informação dos intervalos que faltavam antes da nova limpeza.
 
