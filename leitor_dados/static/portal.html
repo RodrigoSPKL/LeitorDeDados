@@ -91,6 +91,18 @@
       <p id="acervo-integrity" class="acervo-integrity" hidden>A integridade deste banco não foi confirmada. Alguns trechos podem estar indisponíveis; você pode escolher outra fonte ou começar depois de um ID.</p>
       <p id="acervo-notice" class="notice" role="alert" hidden></p>
       <div id="acervo-login" class="acervo-welcome"><h2>Seu acervo, por dentro.</h2><p>Entre com a mesma chave de acesso para explorar os arquivos e seus registros.</p><button id="acervo-login-button" class="button primary" type="button">Entrar e analisar fontes</button></div>
+      <section id="acervo-global" class="acervo-global" aria-labelledby="acervo-global-title" hidden>
+        <header class="global-heading"><div><p class="eyebrow">BUSCA NO ACERVO</p><h2 id="acervo-global-title">Uma busca. Todas as fontes.</h2><p>Procure nos conteúdos textuais de todos os arquivos, sem escolher uma fonte.</p></div><span class="source-format">25 resultados por vez</span></header>
+        <form id="acervo-global-form" autocomplete="off"><label for="acervo-global-query" class="sr-only">Buscar em todas as fontes</label><div class="global-search-box"><input id="acervo-global-query" type="search" maxlength="256" placeholder="Nome, documento ou outro texto em todas as fontes" spellcheck="false"><button id="acervo-global-submit" class="button primary" type="submit">Buscar em todas</button></div></form>
+        <p class="global-search-help">A busca avança automaticamente por trechos até encontrar 25 resultados ou chegar ao fim. Você pode pausar e retomar.</p>
+        <p id="acervo-global-notice" class="notice" role="alert" hidden></p>
+        <div id="acervo-global-progress" class="global-progress" hidden>
+          <div class="global-progress-heading"><p id="acervo-global-status" role="status" aria-live="polite"></p><div class="global-controls"><button id="acervo-global-pause" class="button secondary" type="button" hidden>Pausar</button><button id="acervo-global-resume" class="button secondary" type="button" hidden>Retomar busca</button><button id="acervo-global-clear" class="text-button" type="button">Limpar busca</button></div></div>
+          <progress id="acervo-global-bar" max="100" value="0" aria-label="Posição aproximada na sequência de IDs"></progress><p id="acervo-global-position" class="global-position">Aguardando a primeira leitura.</p>
+          <div id="acervo-global-counts" class="global-counts"></div><p id="acervo-global-gaps" class="acervo-integrity" hidden></p>
+        </div>
+        <div id="acervo-global-records" class="global-record-list" aria-label="Resultados em todas as fontes"></div>
+      </section>
       <div id="acervo-browser" class="acervo-browser" hidden>
         <aside class="source-sidebar" aria-labelledby="source-list-title">
           <div class="source-sidebar-heading"><h2 id="source-list-title">Fontes</h2><span class="subtle-label">Arquivo de origem</span></div>

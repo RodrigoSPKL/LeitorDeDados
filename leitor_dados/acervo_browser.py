@@ -3,6 +3,7 @@
 An accessible page is not an integrity certificate. No indexes, recovery,
 integrity scans or writes are performed against the archive database.
 """
+from bisect import bisect_right
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
@@ -11,6 +12,7 @@ import time
 
 from .acervo_diagnostics import _header, _identity, _real, _sidecars
 from .acervo_import import APPLICATION_ID
+from .acervo_visibility import hidden_text_reason
 
 
 MAX_ID = 2**53 - 1
@@ -19,8 +21,10 @@ MAX_SQLITE_VALUE_BYTES = 64 * 1024**2
 MAX_LOTS = 64
 QUERY_SECONDS = 5
 SEARCH_MAX_ROWS = 2000
+GLOBAL_SEARCH_MAX_ROWS = 20000
 SEARCH_MAX_INPUT_BYTES = 16 * 1024**2
 SEARCH_DEADLINE_MARGIN = 0.25
+MAX_CACHED_LOTS = 100000
 STATES = frozenset({"importando", "carregado", "movendo", "movido"})
 SCHEMA = {
     "configuracao": {"chave": ("TEXT", 1), "valor": ("TEXT", 0)},
@@ -74,6 +78,9 @@ class AcervoBrowser:
         self.database = Path(database).absolute()
         self._pinned = None
         self._pin_lock = Lock()
+        self._plan_lock = Lock()
+        self._global_plan = None
+        self._global_cache_disabled = False
 
     def _guard(self):
         try:
@@ -192,109 +199,159 @@ class AcervoBrowser:
                       "next_after_id": entries[limit - 1]["id"] if len(entries) > limit else None}
         return result
 
+    @staticmethod
+    def _query_text(q, *, required=False):
+        if not isinstance(q, str) or len(q) > 256 or "\0" in q:
+            raise ValueError("Pesquisa de registros invalida.")
+        q = q.strip()
+        if required and not q:
+            raise ValueError("Informe um texto para pesquisar.")
+        return q
+
     def records(self, source_id, after_id=0, limit=25, q=""):
         _integer(source_id, 1)
         _integer(after_id)
         _integer(limit, 1, 50)
-        if not isinstance(q, str) or len(q) > 256 or "\0" in q:
-            raise ValueError("Pesquisa de registros invalida.")
-        q = q.strip()
-        if q:
-            return self._search_records(source_id, after_id, limit, q)
-        with self._connection() as (connection, _settings):
-            source = connection.execute("SELECT " + SOURCE_COLUMNS + " FROM fontes WHERE id=?", (source_id,)).fetchone()
-            if source is None:
-                raise AcervoSourceNotFound("Fonte nao encontrada.")
-            source = _source(source)
-            lots = connection.execute("SELECT primeiro_id,ultimo_id,linhas FROM lotes "
-                                      "WHERE fonte_id=? AND ultimo_id>? ORDER BY primeiro_id,id LIMIT ?",
-                                      (source_id, after_id, MAX_LOTS + 1)).fetchall()
-            if not lots and source["rows"] and after_id == 0:
-                raise AcervoBrowserUnavailable("missing_ledger")
-            entries, position, previous_end = [], after_id, 0
-            for lot in lots[:MAX_LOTS]:
-                start, end, count = lot
-                if (any(type(value) is not int or not 0 < value <= MAX_ID for value in lot)
-                        or start > end or count != end - start + 1 or start <= previous_end):
+        return self._scan(source_id, after_id, limit, self._query_text(q))
+
+    def global_search(self, q, after_id=0, limit=25):
+        _integer(after_id)
+        _integer(limit, 1, 50)
+        return self._scan(None, after_id, limit, self._query_text(q, required=True))
+
+    @staticmethod
+    def _lot(row, *, previous_end=0, global_scan=False):
+        owner, start, end, count = tuple(row)
+        if (any(type(value) is not int or not 0 < value <= MAX_ID for value in row)
+                or start > end or count != end - start + 1 or start <= previous_end
+                or global_scan and previous_end and start != previous_end + 1):
+            raise AcervoBrowserUnavailable("invalid_ledger")
+        return owner, start, end, count
+
+    def _plan(self, connection):
+        """Cache small immutable control metadata for this pinned static file."""
+        with self._plan_lock:
+            if self._global_plan is not None:
+                return self._global_plan
+            if self._global_cache_disabled:
+                return None
+            rows = connection.execute(
+                "SELECT fonte_id,primeiro_id,ultimo_id,linhas FROM lotes "
+                "ORDER BY primeiro_id,id LIMIT ?", (MAX_CACHED_LOTS + 1,)).fetchall()
+            if len(rows) > MAX_CACHED_LOTS:
+                self._global_cache_disabled = True
+                return None
+            sources = connection.execute("SELECT id,linhas FROM fontes LIMIT ?", (MAX_CACHED_LOTS + 1,)).fetchall()
+            if len(sources) > MAX_CACHED_LOTS:
+                self._global_cache_disabled = True
+                return None
+            counters = {}
+            for source_id, count in sources:
+                if (type(source_id) is not int or not 0 < source_id <= MAX_ID
+                        or type(count) is not int or not 0 <= count <= MAX_ID):
+                    raise AcervoBrowserUnavailable("invalid_metadata")
+                counters[source_id] = count
+            lots, by_source, previous_end = [], {}, 0
+            for row in rows:
+                lot = self._lot(row, previous_end=previous_end, global_scan=True)
+                owner, start, end, count = lot
+                if owner not in counters or start != previous_end + 1:
                     raise AcervoBrowserUnavailable("invalid_ledger")
                 previous_end = end
-                first_expected = max(start, after_id + 1)
-                expected_rows = min(end - first_expected + 1, limit + 1 - len(entries))
-                lot_rows = 0
-                query = connection.execute(
-                    "SELECT id,fonte_id,ordem,substr(tabela_origem,1,256) AS tabela_origem,"
-                    "substr(tipo,1,256) AS tipo,substr(dados,1,?) AS preview,"
-                    "COALESCE(length(conteudo),0) AS binary_bytes FROM registros "
-                    "WHERE id>=? AND id<=? ORDER BY id LIMIT ?",
-                    (PREVIEW_CHARS + 1, first_expected, end, limit + 1 - len(entries)))
-                for row in query:
-                    if (row["fonte_id"] != source_id or type(row["id"]) is not int
-                            or row["id"] != first_expected + lot_rows
-                            or type(row["ordem"]) is not int or not 0 < row["ordem"] <= MAX_ID
-                            or type(row["binary_bytes"]) is not int or row["binary_bytes"] < 0
-                            or not isinstance(row["tabela_origem"], str) or not isinstance(row["tipo"], str)
-                            or row["preview"] is not None and not isinstance(row["preview"], str)):
-                        raise AcervoBrowserUnavailable("invalid_record")
-                    lot_rows += 1
-                    preview = row["preview"]
-                    entries.append({"id": row["id"], "source_id": source_id, "ordinal": row["ordem"],
-                                    "table": row["tabela_origem"], "type": row["tipo"],
-                                    "data_preview": preview[:PREVIEW_CHARS] if preview is not None else None,
-                                    "text_truncated": preview is not None and len(preview) > PREVIEW_CHARS,
-                                    "binary_bytes": row["binary_bytes"]})
-                if lot_rows != expected_rows:
-                    raise AcervoBrowserUnavailable("missing_records")
-                if len(entries) > limit:
-                    break
-                position = max(position, end)
-            extra = len(entries) > limit
-            limited = not extra and len(lots) > MAX_LOTS
-            result = {"source": source, "records": entries[:limit], "has_more": extra or limited,
-                      "next_after_id": entries[limit - 1]["id"] if extra else position if limited else None,
-                      "scan_limited": limited}
-        return result
+                by_source[owner] = by_source.get(owner, 0) + count
+                lots.append(lot)
+            total_records = sum(counters.values())
+            if (total_records > MAX_ID or total_records != previous_end
+                    or any(by_source.get(owner, 0) != count for owner, count in counters.items())):
+                raise AcervoBrowserUnavailable("invalid_ledger")
+            # Publish only a fully built immutable plan, under its own lock.
+            self._global_plan = (tuple(lots), tuple(lot[2] for lot in lots), total_records, previous_end)
+            return self._global_plan
 
-    def _search_records(self, source_id, after_id, limit, q):
-        """Search a bounded window of the full stored JSON text, not its preview.
+    def _global_lots(self, connection, after_id):
+        plan = self._plan(connection)
+        if plan is not None:
+            lots, ends, total_records, upper_id = plan
+            first = bisect_right(ends, after_id)
+            return lots[first:first + MAX_LOTS + 1], total_records, upper_id
+        total_records = connection.execute("SELECT COALESCE(SUM(linhas),0) FROM fontes").fetchone()[0]
+        upper_id = connection.execute("SELECT COALESCE(MAX(ultimo_id),0) FROM lotes").fetchone()[0]
+        if (any(type(value) is not int or not 0 <= value <= MAX_ID for value in (total_records, upper_id))
+                or total_records != upper_id):
+            raise AcervoBrowserUnavailable("invalid_metadata")
+        lots = connection.execute(
+            "SELECT fonte_id,primeiro_id,ultimo_id,linhas FROM lotes WHERE ultimo_id>? "
+            "ORDER BY primeiro_id,id LIMIT ?", (after_id, MAX_LOTS + 1)).fetchall()
+        if (not lots and after_id < upper_id
+                or lots and len(lots) <= MAX_LOTS and lots[-1][2] != upper_id):
+            raise AcervoBrowserUnavailable("invalid_ledger")
+        return lots, total_records, upper_id
 
-        This is literal casefolded text matching, including JSON keys and syntax.
-        Binary attachments and record metadata are not decoded or searched.
-        Every examined committed ID advances the cursor, including nonmatches.
+    @staticmethod
+    def _source_by_id(connection, source_id):
+        row = connection.execute("SELECT " + SOURCE_COLUMNS + " FROM fontes WHERE id=?", (source_id,)).fetchone()
+        if row is None:
+            raise AcervoSourceNotFound("Fonte nao encontrada.")
+        return _source(row)
+
+    @staticmethod
+    def _corrupt_error(error):
+        code = getattr(error, "sqlite_errorcode", None)
+        return type(code) is int and code & 0xff == sqlite3.SQLITE_CORRUPT
+
+    def _scan(self, source_id, after_id, limit, q):
+        """Read bounded committed ranges, filtering hidden rows before matching.
+
+        Global search may skip only a known committed lot's unreadable remainder
+        after SQLITE_CORRUPT. It returns that gap explicitly and ends the window;
+        the next HTTP request starts a fresh read snapshot. Metadata, file
+        identity, timeout and I/O failures are never treated as skippable gaps.
         """
+        global_scan = source_id is None
+        row_budget = GLOBAL_SEARCH_MAX_ROWS if global_scan else SEARCH_MAX_ROWS
         budget = {}
         with self._connection(budget=budget) as (connection, _settings):
-            source = connection.execute("SELECT " + SOURCE_COLUMNS + " FROM fontes WHERE id=?", (source_id,)).fetchone()
-            if source is None:
-                raise AcervoSourceNotFound("Fonte nao encontrada.")
-            source = _source(source)
-            lots = connection.execute("SELECT primeiro_id,ultimo_id,linhas FROM lotes "
-                                      "WHERE fonte_id=? AND ultimo_id>? ORDER BY primeiro_id,id LIMIT ?",
-                                      (source_id, after_id, MAX_LOTS + 1)).fetchall()
-            if not lots and source["rows"] and after_id == 0:
-                raise AcervoBrowserUnavailable("missing_ledger")
+            source = None if global_scan else self._source_by_id(connection, source_id)
+            if global_scan:
+                lots, total_records, upper_id = self._global_lots(connection, after_id)
+            else:
+                lots = connection.execute(
+                    "SELECT fonte_id,primeiro_id,ultimo_id,linhas FROM lotes "
+                    "WHERE fonte_id=? AND ultimo_id>? ORDER BY primeiro_id,id LIMIT ?",
+                    (source_id, after_id, MAX_LOTS + 1)).fetchall()
+                if not lots and source["rows"] and after_id == 0:
+                    raise AcervoBrowserUnavailable("missing_ledger")
             needle = q.casefold()
             entries, position, previous_end = [], after_id, 0
-            scanned_rows, input_bytes = 0, 0
-            has_more = scan_limited = False
-            stopped = False
-            for index, lot in enumerate(lots[:MAX_LOTS]):
-                start, end, count = lot
-                if (any(type(value) is not int or not 0 < value <= MAX_ID for value in lot)
-                        or start > end or count != end - start + 1 or start <= previous_end):
+            scanned_rows, input_bytes, skipped_rows = 0, 0, 0
+            skipped_ranges, owners = [], {}
+            has_more = scan_limited = stopped = False
+            last_examined = None
+            for index, row_lot in enumerate(lots[:MAX_LOTS]):
+                owner, start, end, count = self._lot(row_lot, previous_end=previous_end, global_scan=global_scan)
+                if (not global_scan and owner != source_id
+                        or global_scan and start > after_id + 1 and previous_end == 0):
                     raise AcervoBrowserUnavailable("invalid_ledger")
                 previous_end = end
+                if global_scan and owner not in owners:
+                    try:
+                        owners[owner] = self._source_by_id(connection, owner)
+                    except AcervoSourceNotFound:
+                        raise AcervoBrowserUnavailable("invalid_ledger") from None
                 first_expected = max(start, after_id + 1)
-                expected_rows = min(end - first_expected + 1, SEARCH_MAX_ROWS - scanned_rows)
+                expected_rows = min(end - first_expected + 1, row_budget - scanned_rows)
                 if expected_rows <= 0:
                     has_more = scan_limited = stopped = True
                     break
-                query = connection.execute(
-                    "SELECT id,fonte_id,ordem,substr(tabela_origem,1,256) AS tabela_origem,"
-                    "substr(tipo,1,256) AS tipo,dados AS full_data,"
-                    "COALESCE(length(conteudo),0) AS binary_bytes FROM registros "
-                    "WHERE id>=? AND id<=? ORDER BY id LIMIT ?", (first_expected, end, expected_rows))
+                query = None
                 lot_rows = 0
+                corrupt = False
                 try:
+                    query = connection.execute(
+                        "SELECT id,fonte_id,ordem,substr(tabela_origem,1,256) AS tabela_origem,"
+                        "substr(tipo,1,256) AS tipo,dados AS full_data,"
+                        "COALESCE(length(conteudo),0) AS binary_bytes FROM registros "
+                        "WHERE id>=? AND id<=? ORDER BY id LIMIT ?", (first_expected, end, expected_rows))
                     while lot_rows < expected_rows:
                         if time.monotonic() >= budget["deadline"] - SEARCH_DEADLINE_MARGIN:
                             if scanned_rows == 0:
@@ -305,7 +362,7 @@ class AcervoBrowser:
                         if row is None:
                             raise AcervoBrowserUnavailable("missing_records")
                         data = row["full_data"]
-                        if (row["fonte_id"] != source_id or type(row["id"]) is not int
+                        if (row["fonte_id"] != owner or type(row["id"]) is not int
                                 or row["id"] != first_expected + lot_rows
                                 or type(row["ordem"]) is not int or not 0 < row["ordem"] <= MAX_ID
                                 or type(row["binary_bytes"]) is not int or row["binary_bytes"] < 0
@@ -314,29 +371,56 @@ class AcervoBrowser:
                             raise AcervoBrowserUnavailable("invalid_record")
                         lot_rows += 1
                         scanned_rows += 1
-                        position = row["id"]
+                        position = last_examined = row["id"]
                         input_bytes += len(data.encode("utf-8")) if data is not None else 0
-                        if data is not None and needle in data.casefold():
-                            entries.append({"id": row["id"], "source_id": source_id, "ordinal": row["ordem"],
-                                            "table": row["tabela_origem"], "type": row["tipo"],
-                                            "data_preview": data[:PREVIEW_CHARS],
-                                            "text_truncated": len(data) > PREVIEW_CHARS,
-                                            "binary_bytes": row["binary_bytes"]})
+                        hidden = hidden_text_reason(data, row["binary_bytes"])
+                        if hidden is not None:
+                            skipped_rows += 1
+                        elif not q or data is not None and needle in data.casefold():
+                            record = {"id": row["id"], "source_id": owner, "ordinal": row["ordem"],
+                                      "table": row["tabela_origem"], "type": row["tipo"],
+                                      "data_preview": data[:PREVIEW_CHARS] if data is not None else None,
+                                      "text_truncated": data is not None and len(data) > PREVIEW_CHARS,
+                                      "binary_bytes": row["binary_bytes"]}
+                            if global_scan:
+                                record["source"] = owners[owner]
+                            entries.append(record)
                         remaining = position < end or index + 1 < len(lots)
                         if len(entries) >= limit:
                             has_more, stopped = remaining, True
                             break
-                        if scanned_rows >= SEARCH_MAX_ROWS or input_bytes >= SEARCH_MAX_INPUT_BYTES:
+                        if scanned_rows >= row_budget or input_bytes >= SEARCH_MAX_INPUT_BYTES:
                             has_more = scan_limited = remaining
                             stopped = True
                             break
+                except sqlite3.Error as error:
+                    if not global_scan or not self._corrupt_error(error):
+                        raise
+                    corrupt = True
+                    skipped_ranges.append({"from_id": max(first_expected, position + 1),
+                                           "to_id": end, "reason": "unreadable"})
+                    position = end
+                    has_more = end < upper_id
+                    scan_limited = has_more
+                    stopped = True
                 finally:
-                    query.close()
+                    if query is not None:
+                        try:
+                            query.close()
+                        except sqlite3.Error as close_error:
+                            if not corrupt or not self._corrupt_error(close_error):
+                                raise
                 if stopped:
                     break
             if not stopped and len(lots) > MAX_LOTS:
                 has_more = scan_limited = True
-            result = {"source": source, "records": entries, "has_more": has_more,
+            result = {"records": entries, "has_more": has_more,
                       "next_after_id": position if has_more else None, "scan_limited": scan_limited,
-                      "scanned_rows": scanned_rows, "query": q}
+                      "scanned_rows": scanned_rows, "skipped_rows": skipped_rows,
+                      "skipped_ranges": skipped_ranges, "query": q,
+                      "last_examined": last_examined, "cursor_position": position}
+            if global_scan:
+                result.update(upper_id=upper_id, total_records=total_records)
+            else:
+                result["source"] = source
         return result

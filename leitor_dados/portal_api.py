@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from .api import SearchBodyLimit, _secret
 from .portal_search import PortalSearch
@@ -78,6 +78,20 @@ class AcervoRecordsBody(BaseModel):
     limit: Annotated[int, Field(strict=True, ge=1, le=50)] = 25
 
 
+class AcervoGlobalSearchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    q: Annotated[StrictStr, Field(min_length=1, max_length=256)]
+    after_id: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)] = 0
+    limit: Annotated[int, Field(strict=True, ge=1, le=50)] = 25
+
+    @field_validator("q")
+    @classmethod
+    def require_search_text(cls, value):
+        if not value.strip() or "\x00" in value:
+            raise ValueError("Search text is required")
+        return value
+
+
 class PortalBodyLimit(SearchBodyLimit):
     async def __call__(self, scope, receive, send):
         # Reuse the bounded receive implementation without changing its legacy API.
@@ -115,7 +129,7 @@ def _acervo_failure(error):
     if name == "AcervoBrowserUnavailable" or isinstance(error, (OSError, sqlite3.Error)):
         return HTTPException(503, "Não foi possível ler este trecho do acervo. Tente outra fonte ou um ID posterior.")
     if isinstance(error, ValueError):
-        return HTTPException(400, "Confira a fonte, o ID inicial e o limite da página.")
+        return HTTPException(400, "Confira o termo de busca, a fonte, o ID inicial e o limite da página.")
     return HTTPException(503, "Não foi possível consultar o acervo neste momento.")
 
 
@@ -314,6 +328,14 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
                 if body.q:
                     options["q"] = body.q
                 return acervo.records(body.source_id, **options)
+            except Exception as error:
+                raise _acervo_failure(error) from None
+
+    @app.post("/api/portal/acervo/search")
+    def acervo_global_search(body: AcervoGlobalSearchBody, acervo=Depends(authenticated_acervo)):
+        with query_slot():
+            try:
+                return acervo.global_search(q=body.q, after_id=body.after_id, limit=body.limit)
             except Exception as error:
                 raise _acervo_failure(error) from None
 

@@ -58,6 +58,9 @@ let holdOverview = false;
 let holdSources = false;
 const metadataReleases = [];
 let release;
+let globalHoldConsumed = false;
+let globalAuthExpired = false;
+let globalRelease;
 const sources = [
   {id: 1, path: '<img src=x onerror=alert(1)>.csv', format: 'csv', state: 'carregado', rows: 28, has_error: false},
   {id: 2, path: 'Fictitious second.txt', format: 'text', state: 'importando', rows: 2, has_error: true},
@@ -66,6 +69,40 @@ const sources = [
 const record = (source, id) => ({id, source_id: source.id, ordinal: id, table: '', type: 'registro',
   data_preview: JSON.stringify({'campo': source.id === 1 ? '<script>PRIVATE_FAKE_VALUE</script>' : 'SECOND_SOURCE_VALUE', 'zero': '0001'}),
   binary_bytes: 0, text_truncated: false});
+function globalResult(body) {
+  const after = body.after_id;
+  const result = {records: [], query: body.q, scanned_rows: 2000, skipped_rows: 0, skipped_ranges: [],
+    has_more: true, next_after_id: after + 2000, last_examined: after + 2000,
+    cursor_position: after + 2000, upper_id: 10000, total_records: 10000, scan_limited: true};
+  if (mode === 'global-invalid') return body.q === 'MISMATCH' ? {...result, next_after_id: 2000, cursor_position: 1000} :
+    body.q === 'OUTSIDE' ? {...result, next_after_id: 10001, cursor_position: 2000} :
+      {...result, next_after_id: after, cursor_position: after, scanned_rows: 0};
+  if (mode === 'global-gaps') {
+    result.upper_id = 4000; result.total_records = 4000;
+    if (body.q === 'all-excluded') result.skipped_rows = 2000;
+    else if (!after) {
+      result.scanned_rows = 0; result.last_examined = null;
+      result.skipped_ranges = [{from_id: 1, to_id: 2000, reason: 'unreadable_lot'}];
+    } else {
+      result.skipped_rows = 2;
+      result.records = [{...record(sources[0], 3000), source: sources[0], data_preview: '{"texto":""}'}];
+    }
+    if (after) { result.has_more = false; result.next_after_id = null; }
+    return result;
+  }
+  if (after === 0) result.skipped_rows = 2;
+  if (after === 2000 || after === 4000) {
+    const amount = after === 2000 ? 3 : 22;
+    assert.equal(body.limit, after === 2000 ? 25 : 22, 'Request only the remaining visible result budget');
+    result.records = Array.from({length: amount}, (_, index) => {
+      const source = sources[index % 2];
+      return {...record(source, after + 100 + index), source};
+    });
+    if (after === 4000) result.skipped_rows = 1;
+  }
+  if (after >= 8000) { result.has_more = false; result.next_after_id = null; }
+  return result;
+}
 const ok = value => ({ok: true, json: async () => value});
 const error = (status, detail) => ({ok: false, status, json: async () => ({detail})});
 const document = {
@@ -76,7 +113,11 @@ const document = {
 };
 const context = {
   document, AbortController, URL, console,
-  setTimeout() { throw new Error('The browser must not poll the archive.'); },
+  setTimeout(callback, delay) {
+    if (!mode.startsWith('global-')) throw new Error('The browser must not poll the archive.');
+    assert.equal(delay, 0, 'Yielding between bounded requests does not schedule periodic polling');
+    return setTimeout(callback, delay);
+  },
   fetch: async (path, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null;
     calls.push({path, body, signal: options.signal, method: options.method});
@@ -101,8 +142,27 @@ const context = {
       if (holdSources) { holdSources = false; return new Promise(resolve => metadataReleases.push(() => resolve(ok(result)))); }
       return ok(result);
     }
+    if (path === '/api/portal/acervo/search') {
+      assert.ok(mode.startsWith('global-'));
+      assert.ok(body.limit > 0 && body.limit <= 25);
+      assert.deepEqual(Object.keys(body).sort(), ['after_id', 'limit', 'q']);
+      if (mode === 'global-auth' && body.after_id === 2000 && !globalAuthExpired) {
+        globalAuthExpired = true; signedIn = false; return error(401, 'Entre com sua chave.');
+      }
+      const result = globalResult(body);
+      if ((mode === 'global-pause' && body.after_id === 2000 && !globalHoldConsumed) ||
+          (mode === 'global-stale' && ['old-query', 'logout-query'].includes(body.q))) {
+        globalHoldConsumed = true;
+        return new Promise(resolve => { globalRelease = () => resolve(ok({...result,
+          records: [{...record(sources[0], 700), source: sources[0], data_preview: '{"texto":"STALE_GLOBAL_RESULT"}'}]})); });
+      }
+      return ok(result);
+    }
     assert.equal(path, '/api/portal/acervo/records');
     assert.equal(body.limit, 25);
+    if (mode === 'server-source') return ok({source: sources[0], records: [], skipped_rows: 2000,
+      skipped_ranges: [{from_id: 1, to_id: 100, reason: 'unreadable_lot'}], has_more: !body.after_id,
+      next_after_id: body.after_id ? null : 2000, scanned_rows: 2000, scan_limited: true});
     if (mode === 'empty-text') {
       const empty = (id, data_preview = '{"texto":""}', extra = {}) => ({...record(sources[0], id), data_preview, ...extra});
       return ok({source: sources[0], records: !body.after_id ? [empty(101), empty(102, ' { "texto": "" } ')] : [
@@ -151,6 +211,15 @@ async function fire(id, event = 'click') { for (const fn of get(id).listeners[ev
 async function choose(id) { get('acervo-source-id').value = String(id); await fire('acervo-source-open', 'submit'); }
 async function searchRecords(query) { get('acervo-record-query').value = query; await fire('acervo-record-search', 'submit'); }
 async function login() { get('access-key').value = 'FICTITIOUS_ACCESS_KEY_ONLY'; await fire('login-form', 'submit'); }
+async function globalSearch(query) { get('acervo-global-query').value = query; await fire('acervo-global-form', 'submit'); }
+const globalCalls = () => calls.filter(call => call.path === '/api/portal/acervo/search');
+async function waitFor(predicate) {
+  for (let index = 0; index < 200; index++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 1));
+  }
+  throw Error('Timed out waiting for sequential browser activity');
+}
 (async () => {
   vm.runInNewContext(fs.readFileSync(portalPath, 'utf8'), context, {filename: portalPath});
   vm.runInNewContext(fs.readFileSync(archivePath, 'utf8'), context, {filename: archivePath});
@@ -225,6 +294,15 @@ async function login() { get('access-key').value = 'FICTITIOUS_ACCESS_KEY_ONLY';
     assert.equal(get('acervo-record-list').children.length, 16);
     for (let id = 201; id <= 216; id++) assert.match(get('acervo-record-list').textContent, new RegExp('Registro ' + id));
     assert.equal(get('acervo-records-next').disabled, true);
+  }
+  if (mode === 'server-source') {
+    await choose(1);
+    assert.equal(get('acervo-record-list').children.length, 0);
+    assert.match(get('acervo-records-summary').textContent, /2\.000 linhas de texto auxiliar ocultas/);
+    assert.equal(get('acervo-records-next').disabled, false);
+    assert.match(get('acervo-records-notice').textContent, /intervalos desta fonte não puderam ser lidos/);
+    await fire('acervo-records-next');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 2000);
   }
   if (mode === 'record-search') {
     await choose(1);
@@ -339,6 +417,99 @@ async function login() { get('access-key').value = 'FICTITIOUS_ACCESS_KEY_ONLY';
     assert.match(get('acervo-record-list').textContent, /SECOND_SOURCE_VALUE/);
     assert.equal(get('access-key').value, '');
   }
+  if (mode === 'global-sequence') {
+    await globalSearch('GLOBAL_NEEDLE');
+    await waitFor(() => globalCalls().length === 3 && get('acervo-global-pause').hidden);
+    assert.deepEqual(globalCalls().map(call => call.body.after_id), [0, 2000, 4000]);
+    assert.equal(get('acervo-global-records').children.length, 25);
+    assert.match(get('acervo-global-counts').textContent, /6\.000 registros examinados/);
+    assert.match(get('acervo-global-counts').textContent, /3 linhas auxiliares ocultas/);
+    assert.match(get('acervo-global-records').textContent, /Fonte 2 · Fictitious second/);
+    assert.match(get('acervo-global-records').textContent, /<script>PRIVATE_FAKE_VALUE<\/script>/);
+    assert.match(get('acervo-global-position').textContent, /60%/);
+    assert.equal(get('acervo-global-resume').textContent, 'Próximos resultados');
+    await fire('acervo-global-resume');
+    await waitFor(() => globalCalls().length === 5 && get('acervo-global-pause').hidden);
+    assert.equal(get('acervo-global-records').children.length, 0);
+    assert.match(get('acervo-global-status').textContent, /Fim da busca disponível/);
+    assert.equal(get('acervo-global-resume').hidden, true);
+    assert.ok(globalCalls().every(call => call.body.q === 'GLOBAL_NEEDLE' && !call.path.includes('?')));
+  }
+  if (mode === 'global-pause') {
+    await globalSearch('GLOBAL_NEEDLE');
+    await waitFor(() => globalCalls().length === 2);
+    const pending = globalCalls()[1];
+    await fire('acervo-global-pause');
+    assert.equal(pending.signal.aborted, true);
+    assert.match(get('acervo-global-status').textContent, /Busca pausada/);
+    assert.equal(get('acervo-global-resume').hidden, false);
+    const releaseOld = globalRelease;
+    await fire('acervo-global-resume');
+    await waitFor(() => globalCalls().length === 4 && get('acervo-global-pause').hidden);
+    assert.deepEqual(globalCalls().map(call => call.body.after_id), [0, 2000, 2000, 4000]);
+    releaseOld(); await settle();
+    assert.equal(get('acervo-global-records').children.length, 25);
+    assert.doesNotMatch(get('acervo-global-records').textContent, /STALE_GLOBAL_RESULT/);
+    assert.match(get('acervo-global-counts').textContent, /6\.000 registros examinados/);
+  }
+  if (mode === 'global-gaps') {
+    await globalSearch('GAPS');
+    await waitFor(() => globalCalls().length === 2 && get('acervo-global-pause').hidden);
+    assert.equal(get('acervo-global-records').children.length, 0);
+    assert.equal(get('acervo-global-gaps').hidden, false);
+    assert.match(get('acervo-global-gaps').textContent, /1–2\.000/);
+    assert.match(get('acervo-global-status').textContent, /trechos que não puderam ser lidos/);
+    assert.match(get('acervo-global-counts').textContent, /3 linhas auxiliares ocultas/);
+    await globalSearch('all-excluded');
+    await waitFor(() => globalCalls().length === 4 && get('acervo-global-pause').hidden);
+    assert.equal(get('acervo-global-records').children.length, 0);
+    assert.match(get('acervo-global-counts').textContent, /4\.000 linhas auxiliares ocultas/);
+    assert.equal(get('acervo-global-gaps').hidden, true);
+    assert.equal(get('acervo-global-resume').hidden, true);
+  }
+  if (mode === 'global-invalid') {
+    await globalSearch('INVALID');
+    await waitFor(() => get('acervo-global-notice').hidden === false);
+    assert.equal(globalCalls().length, 1, 'No loop when a server cursor fails to advance');
+    assert.equal(get('acervo-global-resume').hidden, true);
+    assert.match(get('acervo-global-status').textContent, /posição válida/);
+    for (const query of ['MISMATCH', 'OUTSIDE']) {
+      const previous = globalCalls().length;
+      await globalSearch(query);
+      await waitFor(() => get('acervo-global-notice').hidden === false);
+      assert.equal(globalCalls().length, previous + 1);
+      assert.equal(get('acervo-global-resume').hidden, true);
+    }
+  }
+  if (mode === 'global-stale') {
+    await globalSearch('old-query');
+    await waitFor(() => globalCalls().length === 1);
+    const old = globalCalls()[0]; const releaseOld = globalRelease;
+    await globalSearch('fresh-query');
+    await waitFor(() => get('acervo-global-records').children.length === 25);
+    releaseOld(); await settle();
+    assert.equal(old.signal.aborted, true);
+    assert.doesNotMatch(get('acervo-global-records').textContent, /STALE_GLOBAL_RESULT/);
+    await globalSearch('logout-query');
+    const logoutPending = globalCalls().at(-1);
+    await fire('session-button'); globalRelease(); await settle();
+    assert.equal(logoutPending.signal.aborted, true);
+    assert.equal(get('acervo-global-records').children.length, 0);
+    assert.equal(get('acervo-global-query').value, '');
+    assert.equal(get('acervo-global-counts').textContent, '');
+    assert.equal(get('acervo-global').hidden, true);
+  }
+  if (mode === 'global-auth') {
+    await globalSearch('GLOBAL_NEEDLE');
+    await waitFor(() => get('login-dialog').open);
+    assert.equal(get('acervo-global-records').children.length, 0);
+    await login();
+    await waitFor(() => get('acervo-global-records').children.length === 25);
+    assert.deepEqual(globalCalls().map(call => call.body.after_id), [0, 2000, 2000, 4000]);
+    assert.equal(get('acervo-global-query').value, 'GLOBAL_NEEDLE');
+    assert.match(get('acervo-global-counts').textContent, /6\.000 registros examinados/);
+    assert.equal(get('access-key').value, '');
+  }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
 
@@ -383,6 +554,27 @@ class AcervoBrowserFrontendTests(unittest.TestCase):
 
     def test_changed_query_aborts_old_result_and_logout_clears_the_search(self):
         self.run_mode("query-stale")
+
+    def test_global_search_automatically_sequences_bounded_windows_until_one_results_page(self):
+        self.run_mode("global-sequence")
+
+    def test_global_pause_resume_reuses_only_the_last_completed_cursor_and_ignores_old_responses(self):
+        self.run_mode("global-pause")
+
+    def test_global_gap_progress_and_all_suppressed_rows_do_not_claim_complete_readability(self):
+        self.run_mode("global-gaps")
+
+    def test_global_search_stops_when_a_cursor_does_not_advance(self):
+        self.run_mode("global-invalid")
+
+    def test_global_query_changes_and_logout_cannot_restore_stale_private_results(self):
+        self.run_mode("global-stale")
+
+    def test_global_expired_session_resumes_the_query_after_authentication(self):
+        self.run_mode("global-auth")
+
+    def test_source_browsing_shows_server_suppression_counts_and_unreadable_intervals(self):
+        self.run_mode("server-source")
 
 
 if __name__ == "__main__":

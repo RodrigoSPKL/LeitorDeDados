@@ -4,9 +4,17 @@
   if (!portal) return;
   const $ = (id) => document.getElementById(id);
   const numbers = new Intl.NumberFormat('pt-BR');
+  const percentages = new Intl.NumberFormat('pt-BR', {maximumFractionDigits: 1});
   const state = {configured: false, active: false, overview: false, sourceLoaded: false, source: null,
     q: '', recordQuery: '', sourcePage: 0, sourceHistory: [0], sourceNext: null, page: 0, history: [0], next: null,
-    requests: {}, generations: {overview: 0, sources: 0, records: 0}, lastRead: null, resumeRead: null};
+    requests: {}, generations: {overview: 0, sources: 0, records: 0, global: 0}, lastRead: null, resumeRead: null,
+    global: newGlobalState()};
+
+  function newGlobalState() {
+    return {query: '', cursor: 0, upper: 0, totalRecords: 0, scanned: 0, skipped: 0,
+      records: [], seen: new Set(), ranges: [], gapCount: 0, lastGapEnd: 0, requests: 0,
+      running: false, hasMore: true, phase: 'idle', invalidCursor: false};
+  }
 
   function node(tag, className, text) {
     const element = document.createElement(tag);
@@ -45,6 +53,7 @@
     else notice(id, error.message || 'Não foi possível ler este trecho. Escolha outra fonte ou tente novamente.');
   }
   function resetPrivate() {
+    clearGlobal();
     ['overview', 'sources', 'records'].forEach(abort);
     Object.assign(state, {overview: false, sourceLoaded: false, source: null, q: '', recordQuery: '', sourcePage: 0,
       sourceHistory: [0], sourceNext: null, page: 0, history: [0], next: null, lastRead: null, resumeRead: null});
@@ -62,7 +71,7 @@
     $('acervo-live-status').textContent = '';
     $('acervo-records-empty').hidden = false;
     $('acervo-sources-empty').hidden = true;
-    $('acervo-browser').hidden = true; $('acervo-login').hidden = false;
+    $('acervo-browser').hidden = true; $('acervo-global').hidden = true; $('acervo-login').hidden = false;
     if (state.active) {
       $('service-label').textContent = 'Análise de fontes configurada';
       $('service-state').className = 'service-state';
@@ -75,6 +84,7 @@
     $('people-tab').setAttribute('aria-selected', String(!active));
     $('acervo-tab').setAttribute('aria-selected', String(active));
     if (!active) {
+      pauseGlobal();
       state.overview = false; state.sourceLoaded = false; state.resumeRead = state.lastRead;
       ['overview', 'sources', 'records'].forEach(abort);
       $('acervo-sources-loading').hidden = true; $('acervo-records-loading').hidden = true;
@@ -86,7 +96,7 @@
     if (portal.isSignedIn()) start();
   }
   function start() {
-    $('acervo-login').hidden = true; $('acervo-browser').hidden = false;
+    $('acervo-login').hidden = true; $('acervo-browser').hidden = false; $('acervo-global').hidden = false;
     if (!state.overview) loadOverview();
     if (!state.sourceLoaded) loadSources(state.q, state.sourceHistory[state.sourcePage] || 0, state.sourcePage);
     if (state.resumeRead && state.source) {
@@ -228,6 +238,7 @@
     return card;
   }
   async function loadRecords(sourceId, after = 0, page = 0, query = state.recordQuery) {
+    pauseGlobal();
     if (needsLogin(() => loadRecords(sourceId, after, page, query))) return;
     if (!state.source) showSource({id: sourceId});
     const request = begin('records');
@@ -249,8 +260,9 @@
       const fetchedRecords = Array.isArray(result.records) ? result.records : [];
       const hiddenKinds = fetchedRecords.map(hiddenTextRecord);
       const records = fetchedRecords.filter((_record, index) => !hiddenKinds[index]);
-      const hiddenCount = fetchedRecords.length - records.length;
-      const onlyEmpty = hiddenKinds.every(kind => !kind || kind === 'empty');
+      const serverHidden = Number.isSafeInteger(result.skipped_rows) && result.skipped_rows > 0 ? result.skipped_rows : 0;
+      const hiddenCount = serverHidden + fetchedRecords.length - records.length;
+      const onlyEmpty = !serverHidden && hiddenKinds.every(kind => !kind || kind === 'empty');
       const hiddenSummary = hiddenCount ? count(hiddenCount) + (onlyEmpty ?
         (hiddenCount === 1 ? ' registro com texto vazio oculto.' : ' registros com texto vazio ocultos.') :
         (hiddenCount === 1 ? ' linha de texto auxiliar oculta.' : ' linhas de texto auxiliar ocultas.')) : '';
@@ -268,7 +280,8 @@
         hiddenCount ? hiddenSummary + (state.next !== null ? ' Use ' + nextLabel + ' para continuar.' : ' Nenhum registro com conteúdo para exibir neste trecho.') :
           state.next !== null ? 'Nenhum resultado neste trecho. Use ' + nextLabel + ' para procurar nos próximos registros.' :
             query ? 'Nenhum resultado neste trecho. A leitura chegou ao fim da fonte.' : 'Nenhum registro encontrado depois deste ID nesta fonte.') + scannedSummary;
-      if (result.scan_limited) notice('acervo-records-notice', 'A leitura deste trecho foi limitada. Use ' + nextLabel + ' para continuar.');
+      const gapWarning = Array.isArray(result.skipped_ranges) && result.skipped_ranges.length ? 'Alguns intervalos desta fonte não puderam ser lidos e foram pulados. Os resultados podem estar incompletos. ' : '';
+      if (result.scan_limited || gapWarning) notice('acervo-records-notice', gapWarning + (result.scan_limited ? 'A leitura deste trecho foi limitada. Use ' + nextLabel + ' para continuar.' : ''));
       $('acervo-live-status').textContent = count(records.length) + ' registros exibidos da fonte ' + sourceId + '.' + (hiddenSummary ? ' ' + hiddenSummary : '');
     } catch (error) {
       if (!current('records', request) || error.name === 'AbortError') return;
@@ -277,6 +290,169 @@
     } finally {
       if (current('records', request)) $('acervo-records-loading').hidden = true;
     }
+  }
+
+  function globalCurrent(request, job) {
+    return current('global', request) && state.global === job && job.running;
+  }
+  function renderGlobal(job) {
+    $('acervo-global-progress').hidden = !job.query;
+    $('acervo-global-pause').hidden = !job.running;
+    $('acervo-global-resume').hidden = job.running || !job.query || !job.hasMore || job.invalidCursor;
+    $('acervo-global-resume').textContent = job.records.length >= 25 ? 'Próximos resultados' : 'Retomar busca';
+    const messages = {
+      running: 'Buscando trecho ' + count(job.requests) + ' a partir do ID ' + count(job.cursor) + '…',
+      paused: 'Busca pausada. A posição e os resultados desta página foram mantidos.',
+      batch: '25 resultados encontrados nesta página. Continue para procurar os próximos.',
+      complete: job.gapCount ? 'Fim da busca disponível, com trechos que não puderam ser lidos.' : 'Fim da busca disponível.',
+      error: 'A busca foi interrompida neste trecho. Retome para tentar novamente.',
+      invalid: 'A busca foi pausada porque o servidor não devolveu uma posição válida para continuar.',
+    };
+    $('acervo-global-status').textContent = messages[job.phase] || '';
+    const percent = job.upper > 0 ? Math.min(100, Math.max(0, 100 * job.cursor / job.upper)) : 0;
+    $('acervo-global-bar').value = percent;
+    $('acervo-global-bar').setAttribute('aria-valuetext', percentages.format(percent) + '% na sequência de IDs; pode incluir intervalos pulados.');
+    $('acervo-global-position').textContent = job.upper > 0 ? 'Posição aproximada por IDs: ' + percentages.format(percent) + '% · ' + count(job.cursor) + ' de ' + count(job.upper) + '. Inclui intervalos pulados; não é uma conferência de todos os registros.' : 'Aguardando a primeira leitura.';
+    $('acervo-global-counts').textContent = count(job.scanned) + ' registros examinados · ' + count(job.skipped) + ' linhas auxiliares ocultas · ' + count(job.records.length) + ' resultados nesta página';
+    const gaps = job.ranges.map(range => count(range.from_id) + '–' + count(range.to_id)).join(', ');
+    notice('acervo-global-gaps', job.gapCount ? 'A busca pulou ' + count(job.gapCount) + ' intervalo(s) indisponível(is)' + (gaps ? ': ' + gaps : '') + (job.gapCount > job.ranges.length ? ', entre outros' : '') + '. Os resultados podem estar incompletos.' : '');
+  }
+  function clearGlobal() {
+    state.global.running = false;
+    abort('global');
+    state.global = newGlobalState();
+    $('acervo-global-query').value = '';
+    $('acervo-global-records').replaceChildren();
+    $('acervo-global-counts').textContent = '';
+    $('acervo-global-status').textContent = '';
+    $('acervo-global-position').textContent = 'Aguardando a primeira leitura.';
+    $('acervo-global-bar').value = 0;
+    $('acervo-global-bar').setAttribute('aria-valuetext', 'Aguardando a primeira leitura.');
+    $('acervo-global-progress').hidden = true;
+    notice('acervo-global-notice', ''); notice('acervo-global-gaps', '');
+    $('acervo-global-pause').hidden = true; $('acervo-global-resume').hidden = true;
+  }
+  function pauseGlobal() {
+    const job = state.global;
+    if (!job.running) return;
+    job.running = false; job.phase = 'paused';
+    abort('global');
+    renderGlobal(job);
+  }
+  function addGlobalRanges(job, ranges) {
+    if (!Array.isArray(ranges)) return;
+    for (const range of ranges) {
+      const first = integer(range && range.from_id);
+      const last = integer(range && range.to_id);
+      if (first === null || last === null || last < first) {
+        job.gapCount += 1;
+        continue;
+      }
+      if (last <= job.lastGapEnd) continue;
+      job.gapCount += 1; job.lastGapEnd = last;
+      if (job.ranges.length < 8) job.ranges.push({from_id: first, to_id: last});
+    }
+  }
+  function globalRecordCard(record, query) {
+    const card = recordCard(record, query);
+    const source = record.source;
+    if (source && integer(source.id) !== null) {
+      const origin = node('div', 'global-record-source');
+      origin.append(node('p', '', 'Fonte ' + source.id + ' · ' + (source.path || 'Arquivo de origem')));
+      const open = node('button', 'text-button', 'Explorar esta fonte'); open.type = 'button';
+      open.addEventListener('click', () => {
+        selectSource(source.id, source);
+        const overview = $('acervo-source-title');
+        if (typeof overview.scrollIntoView === 'function') overview.scrollIntoView({block: 'start', behavior: 'smooth'});
+      });
+      origin.append(open); card.append(origin);
+    }
+    return card;
+  }
+  function globalCheckpoint(job) {
+    // An expired session may retry its search intent, never restore old cards.
+    return {query: job.query, cursor: job.cursor, upper: job.upper, totalRecords: job.totalRecords,
+      scanned: job.scanned, skipped: job.skipped, ranges: job.ranges.map(range => ({...range})),
+      gapCount: job.gapCount, lastGapEnd: job.lastGapEnd, hasMore: job.hasMore, requests: job.requests};
+  }
+  function restoreGlobal(checkpoint) {
+    if (!state.active) return;
+    state.global = {...newGlobalState(), ...checkpoint};
+    $('acervo-global-query').value = checkpoint.query;
+    $('acervo-global-records').replaceChildren();
+    runGlobal();
+  }
+  async function runGlobal() {
+    if (!state.active) return;
+    const job = state.global;
+    if (!job.query || job.running || !job.hasMore || job.invalidCursor) return;
+    if (needsLogin(() => restoreGlobal(globalCheckpoint(job)))) return;
+    if (job.records.length >= 25) { job.records = []; job.seen = new Set(); $('acervo-global-records').replaceChildren(); }
+    const sourceReading = !$('acervo-records-loading').hidden;
+    abort('records'); $('acervo-records-loading').hidden = true;
+    if (sourceReading && state.lastRead) {
+      notice('acervo-records-notice', 'A consulta desta fonte foi pausada durante a busca global. Você pode tentar este trecho novamente.');
+      $('acervo-records-retry').hidden = false;
+    }
+    const request = begin('global');
+    job.running = true; job.phase = 'running';
+    notice('acervo-global-notice', '');
+    try {
+      while (globalCurrent(request, job) && job.hasMore && job.records.length < 25) {
+        const after = job.cursor;
+        job.requests += 1;
+        renderGlobal(job);
+        const response = await portal.post('/api/portal/acervo/search', {q: job.query, after_id: after, limit: 25 - job.records.length}, request.controller.signal);
+        const result = await response.json();
+        if (!globalCurrent(request, job)) return;
+        const next = result.has_more ? integer(result.next_after_id, true) : null;
+        const position = integer(result.cursor_position, true);
+        const upper = integer(result.upper_id, true);
+        const fetched = Array.isArray(result.records) ? result.records : [];
+        if ((result.has_more && (next === null || next <= after || next !== position)) || position === null || position < after || upper === null ||
+            position > upper || fetched.length > 25 - job.records.length || result.query !== job.query) {
+          job.invalidCursor = true; job.phase = 'invalid'; job.running = false;
+          notice('acervo-global-notice', 'Não foi possível continuar com segurança a partir da posição recebida. Inicie uma nova busca.');
+          renderGlobal(job);
+          return;
+        }
+        let hidden = 0;
+        for (const record of fetched) {
+          if (hiddenTextRecord(record)) { hidden += 1; continue; }
+          if (job.seen.has(record.id)) continue;
+          job.seen.add(record.id); job.records.push(record);
+          $('acervo-global-records').append(globalRecordCard(record, job.query));
+        }
+        job.scanned += Number.isSafeInteger(result.scanned_rows) && result.scanned_rows > 0 ? result.scanned_rows : 0;
+        job.skipped += (Number.isSafeInteger(result.skipped_rows) && result.skipped_rows > 0 ? result.skipped_rows : 0) + hidden;
+        addGlobalRanges(job, result.skipped_ranges);
+        job.cursor = result.has_more ? next : position;
+        job.upper = upper; job.totalRecords = result.total_records;
+        job.hasMore = Boolean(result.has_more);
+        renderGlobal(job);
+        // Yield between bounded windows so Pause and navigation remain usable.
+        if (job.hasMore && job.records.length < 25) await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      if (!globalCurrent(request, job)) return;
+      job.running = false; job.phase = job.hasMore ? 'batch' : 'complete';
+      renderGlobal(job);
+    } catch (error) {
+      if (!globalCurrent(request, job) || error.name === 'AbortError') return;
+      job.running = false; job.phase = 'error';
+      renderGlobal(job);
+      if (error.status === 401) {
+        const checkpoint = globalCheckpoint(job);
+        portal.requireLogin(() => restoreGlobal(checkpoint));
+      } else notice('acervo-global-notice', error.message || 'Não foi possível ler este trecho. Retome a busca para tentar novamente.');
+    }
+  }
+  function applyGlobalQuery(query) {
+    if (!query || query.length > 256) { notice('acervo-global-notice', 'Informe um texto de até 256 caracteres para buscar em todas as fontes.'); return; }
+    if (needsLogin(() => applyGlobalQuery(query))) return;
+    clearGlobal();
+    state.global.query = query;
+    $('acervo-global-query').value = query;
+    runGlobal();
   }
 
   function applyRecordQuery(query) {
@@ -293,6 +469,10 @@
   $('acervo-login-button').addEventListener('click', () => portal.requireLogin(() => { if (state.active) start(); }));
   $('acervo-source-search').addEventListener('submit', (event) => { event.preventDefault(); loadSources($('acervo-source-query').value.trim().slice(0, 128)); });
   $('acervo-source-open').addEventListener('submit', (event) => { event.preventDefault(); selectSource($('acervo-source-id').value.trim()); });
+  $('acervo-global-form').addEventListener('submit', (event) => { event.preventDefault(); applyGlobalQuery($('acervo-global-query').value.trim()); });
+  $('acervo-global-pause').addEventListener('click', pauseGlobal);
+  $('acervo-global-resume').addEventListener('click', runGlobal);
+  $('acervo-global-clear').addEventListener('click', clearGlobal);
   $('acervo-record-search').addEventListener('submit', (event) => { event.preventDefault(); applyRecordQuery($('acervo-record-query').value.trim()); });
   $('acervo-record-search-clear').addEventListener('click', () => { $('acervo-record-query').value = ''; applyRecordQuery(''); });
   $('acervo-sources-next').addEventListener('click', () => { if (state.sourceNext !== null) loadSources(state.q, state.sourceNext, state.sourcePage + 1); });
