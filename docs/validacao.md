@@ -4,7 +4,7 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 
 ## Verificações realizadas
 
-**844 testes automatizados foram executados: 833 passaram e 11 foram ignorados** no Windows: sete exigem links simbólicos indisponíveis neste ambiente, três exigem SIGSEGV POSIX e um exige CPython 3.12/Linux com alocador de depuração. Também foram executadas as verificações por CLI e HTTP abaixo.
+**899 testes automatizados foram executados: 888 passaram e 11 foram ignorados** no Windows: sete exigem links simbólicos indisponíveis neste ambiente, três exigem SIGSEGV POSIX e um exige CPython 3.12/Linux com alocador de depuração. Também foram executadas as verificações por CLI e HTTP abaixo.
 
 - Testes automatizados de importação CSV/JSONL, normalização, zeros iniciais, lotes, fontes mistas, falhas e publicação de versões.
 - Testes de descoberta e extração recursiva ZIP, ZIP64 e TAR com gzip/bzip2/xz; cache, diretórios aninhados, preservação dos originais, limites de expansão, metadados e caminhos inválidos.
@@ -49,6 +49,14 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 A inspeção visual da interface original do catálogo não foi concluída: a ferramenta de automação interrompeu a execução porque não conseguiu confirmar o endereço atual do navegador com segurança. Isso não afetou os testes HTTP ou as operações SQLite. O novo portal independente foi posteriormente inspecionado no Chrome, conforme descrito acima.
 
 ## Repetir os testes
+
+Limpeza física e fontes de bloco único: 55 regressões adicionais conferem a exclusão estrita dos quatro grupos autorizados, preservando dados tabulares semelhantes, arquivos com vários blocos, valores com espaços, JSON ambíguo, duplicatas e BLOBs restantes. O leitor de cópia usa campos completos, inclusive tabela/tipo com mais de 256 caracteres e texto além da prévia. A cópia gera IDs densos, preserva a proveniência anterior, reconstrói os lotes e contadores e remove fontes sem sobreviventes. O original e o índice anterior mantêm seus hashes. A lista oculta somente fontes binárias confirmadas por metadados e chave primária, com cursor de continuação mesmo numa janela inteira sem fonte visível.
+
+As regressões da limpeza incluem saída abrupta real após commit e no meio de uma transação com BLOB de 2 MiB, journal DELETE realmente pendente, retomada sem duplicação, reserva desconhecida preservada, segundo escritor recusado, origem ou inode de saída substituído, esquema indevido e colisões de caminhos. Falha na verificação obrigatória bloqueia a conclusão e retoma somente essa fase. Corrupção e lacunas da origem têm contadores próprios e mantêm aviso de cobertura parcial, mesmo quando o novo índice já está pronto. Cópias parciais ou em preparação não são aceitas como ancestral de outra limpeza. O importador recusa escrever na base limpa como se fossem checkpoints de carga. Quatro casos novos do prefetch conferem cancelamento e fechamento dos descritores; a CLI só aquece a leitura na fase de verificação, e uma falha da aceleração não dispensa o check SQLite.
+
+Os 230 testes relacionados passaram no Linux/WSL com Python 3.12.16. O JavaScript real também confere aviso da origem ilegível e limpeza desse estado ao sair, além de navegação sobre páginas com fontes ocultas. Os testes usam somente registros e anexos fictícios; nenhum banco real do usuário foi alterado nesta validação.
+
+Um servidor HTTP real abriu a cópia limpa do conjunto fictício anterior: duas fontes restantes, duas fontes retiradas, um bloco binário excluído, verificação registrada e páginas de 25 e 17 resultados tanto por fonte quanto pela busca indexada. Login, logout e os contadores da limpeza foram conferidos. A inspeção visual continua limitada pela indisponibilidade do host do navegador.
 
 Busca global indexada: 56 regressões adicionais cobrem dois índices FTS5 sem conteúdo, seleção numérica por nove dígitos, trigramas literais, verificação do texto completo por chave primária, Unicode e metacaracteres, expressão limitada e registros numéricos extensos com verificação adicional. Os testes conferem paginação de candidatos, texto além da prévia, ocultação, prefixo indexado durante a construção, snapshots WAL concorrentes e recusa de fonte, política Unicode ou índice divergentes. Uma massa fictícia de 50.000 registros numéricos confirma que o identificador seletivo exige ler somente os candidatos correspondentes no original; o plano usa MATCH e cursor de rowid, sem ordenação global temporária.
 

@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -70,7 +71,7 @@ class PrefetchSafetyTests(unittest.TestCase):
             connection.commit()
         self.before = hashlib.sha256(self.database.read_bytes()).digest()
 
-    def run_helper(self, *, samples=None, process_identity=None, after_read=None):
+    def run_helper(self, *, samples=None, process_identity=None, after_read=None, stop_event=None):
         clock = SimpleNamespace(now=0.0)
         reads, events = [], []
         samples = iter(samples or [(7, 4096, 8 * prefetcher.MIB),
@@ -107,7 +108,8 @@ class PrefetchSafetyTests(unittest.TestCase):
             stack.enter_context(patch.object(prefetcher.time, "sleep", side_effect=sleep))
             stack.enter_context(patch.object(prefetcher.os, "pread", side_effect=pread, create=True))
             opened = stack.enter_context(patch.object(prefetcher.os, "open", wraps=original_open))
-            summary = prefetcher.prefetch(42, self.database, seconds=1, window_mib=4, progress=events.append)
+            summary = prefetcher.prefetch(42, self.database, seconds=1, window_mib=4,
+                                          progress=events.append, stop_event=stop_event)
         for call in opened.call_args_list:
             flags = call.args[1]
             self.assertEqual(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND), 0)
@@ -191,6 +193,55 @@ class PrefetchSafetyTests(unittest.TestCase):
         with patch.object(Path, "read_text", return_value="17 7 0x123 4096 1048576 0 0 0 0"):
             with patch.object(prefetcher.os, "stat", return_value=wrong_file):
                 self.assertIsNone(prefetcher._read_sample(42, identity))
+
+    def test_pre_set_cancel_event_stops_before_any_window_read(self):
+        stopped = Event()
+        stopped.set()
+        result, reads, events = self.run_helper(stop_event=stopped)
+        self.assertEqual(result["reason"], "cancelled")
+        self.assertEqual(result["prefetched_bytes"], 0)
+        self.assertEqual(reads, [])
+        self.assertFalse(result["descending_confirmed"])
+        self.assertEqual([event["stage"] for event in events], ["prefetch_starting", "prefetch_complete"])
+
+    def test_cancel_during_window_closes_descriptor_after_current_read_and_preserves_database(self):
+        stopped = Event()
+        with patch.object(prefetcher.os, "close", wraps=os.close) as close:
+            result, reads, _events = self.run_helper(stop_event=stopped, after_read=stopped.set)
+        self.assertEqual(result["reason"], "cancelled")
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(result["prefetched_bytes"], reads[0][1])
+        close.assert_called_once()
+        with self.assertRaises(OSError):
+            os.fstat(close.call_args.args[0])
+
+    def test_cancel_during_poll_wait_wakes_without_warming_any_window(self):
+        stopped = Event()
+
+        def cancel_wait(delay):
+            self.assertGreaterEqual(delay, 0)
+            self.assertLessEqual(delay, 0.05)
+            stopped.set()
+            return True
+
+        with patch.object(stopped, "wait", side_effect=cancel_wait) as wait:
+            result, reads, _events = self.run_helper(samples=[None], stop_event=stopped)
+        self.assertEqual(result["reason"], "cancelled")
+        self.assertEqual(reads, [])
+        wait.assert_called_once()
+
+    def test_invalid_cancel_events_are_rejected_before_opening_process_or_database(self):
+        values = [True, object(), SimpleNamespace(is_set=False, wait=lambda delay: False),
+                  SimpleNamespace(is_set=lambda: False, wait=None)]
+        with patch.object(prefetcher, "_supported_platform", return_value=True), \
+                patch.object(prefetcher, "process_start") as process, \
+                patch.object(prefetcher.os, "open") as opened:
+            for value in values:
+                with self.subTest(value=type(value).__name__), self.assertRaises(prefetcher.PrefetchError) as caught:
+                    prefetcher.prefetch(42, self.database, stop_event=value)
+                self.assertNotIn("PRIVATE_SYNTHETIC_PAYLOAD", str(caught.exception))
+        process.assert_not_called()
+        opened.assert_not_called()
 
 
 if __name__ == "__main__":

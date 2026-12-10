@@ -65,6 +65,7 @@
     ['acervo-sources-loading', 'acervo-records-loading', 'acervo-sources-pagination', 'acervo-records-pagination',
       'acervo-jump-form', 'acervo-record-search', 'acervo-record-search-clear', 'acervo-records-retry', 'acervo-integrity'].forEach((id) => { $(id).hidden = true; });
     notice('acervo-notice', ''); notice('acervo-records-notice', '');
+    $('acervo-integrity').textContent = 'A integridade global deste banco ainda não foi confirmada.';
     $('acervo-source-query').value = ''; $('acervo-source-id').value = ''; $('acervo-after-id').value = '0';
     $('acervo-record-query').value = '';
     $('acervo-source-title').textContent = 'Escolha um arquivo ao lado.';
@@ -172,7 +173,11 @@
       $('acervo-total-records').textContent = count(result.total_records);
       $('acervo-total-sources').textContent = count(result.total_sources);
       updateSearchIndex(result.search_index, Object.prototype.hasOwnProperty.call(result, 'search_index'));
-      $('acervo-integrity').hidden = result.verification === 'recorded';
+      const unreadable = result.cleanup && Number.isSafeInteger(result.cleanup.unreadable_rows) && result.cleanup.unreadable_rows > 0 ? result.cleanup.unreadable_rows : 0;
+      $('acervo-integrity').textContent = unreadable ?
+        'A cópia limpa não pôde copiar ' + count(unreadable) + ' IDs ilegíveis da origem. A busca não cobre esses intervalos; o banco original foi preservado.' :
+        'A integridade global deste banco ainda não foi confirmada. Os contadores não garantem que todos os trechos estejam legíveis.';
+      $('acervo-integrity').hidden = result.verification === 'recorded' && !unreadable;
       $('service-label').textContent = state.overview ? 'Acervo disponível para consulta' : 'Acervo indisponível no momento';
       $('service-state').className = 'service-state ' + (state.overview ? 'ready' : 'unavailable');
       if (!state.overview) notice('acervo-notice', 'O acervo não está disponível para leitura. Confira sua conexão ou tente novamente.');
@@ -221,7 +226,9 @@
       state.sourceHistory[page] = after;
       $('acervo-source-list').replaceChildren(...sources.map(sourceButton));
       $('acervo-sources-empty').hidden = sources.length !== 0;
-      $('acervo-sources-pagination').hidden = !sources.length && !page;
+      $('acervo-sources-pagination').hidden = !sources.length && !page && state.sourceNext === null;
+      $('acervo-sources-empty').textContent = state.sourceNext !== null ?
+        'Nenhuma fonte exibível neste trecho. Continue para consultar as próximas.' : 'Nenhuma fonte encontrada.';
       $('acervo-sources-page').textContent = 'Página ' + count(page + 1);
       $('acervo-sources-previous').disabled = page === 0;
       $('acervo-sources-next').disabled = state.sourceNext === null;

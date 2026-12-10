@@ -7,12 +7,13 @@ from bisect import bisect_right
 from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
+import json
 from threading import Lock
 import time
 
 from .acervo_diagnostics import _header, _identity, _real, _sidecars
 from .acervo_import import APPLICATION_ID
-from .acervo_visibility import hidden_text_reason
+from .acervo_visibility import hidden_record_reason
 
 
 MAX_ID = 2**53 - 1
@@ -140,7 +141,7 @@ class AcervoBrowser:
                        for column, (kind, primary) in columns.items()):
                     raise AcervoBrowserUnavailable("invalid_schema")
             settings = dict(connection.execute("SELECT chave,valor FROM configuracao "
-                                                "WHERE chave IN ('formato','geracao','verificada')"))
+                                                "WHERE chave IN ('formato','geracao','verificada','limpeza_politica','limpeza_resumo')"))
             if settings.get("formato") != "1":
                 raise AcervoBrowserUnavailable("invalid_metadata")
             with self._pin_lock:
@@ -177,6 +178,23 @@ class AcervoBrowser:
                             and generation == settings.get("verificada"))
                 result = {"state": "available", "total_records": total_records, "total_sources": total_sources,
                           "verification": "recorded" if recorded else "unconfirmed"}
+                if settings.get("limpeza_politica"):
+                    raw = settings.get("limpeza_resumo", "")
+                    if not isinstance(raw, str) or len(raw) > 8192:
+                        raise AcervoBrowserUnavailable("invalid_metadata")
+                    try:
+                        summary = json.loads(raw)
+                    except (ValueError, RecursionError):
+                        raise AcervoBrowserUnavailable("invalid_metadata") from None
+                    counters = ("source_rows", "processed_rows", "kept_rows", "removed_rows", "empty_rows", "title_rows",
+                                "separator_rows", "single_binary_rows", "unreadable_rows", "gap_count", "removed_sources")
+                    if (not isinstance(summary, dict) or summary.get("state") not in {"copying", "verifying", "complete", "partial"}
+                            or any(type(summary.get(key)) is not int or not 0 <= summary[key] <= MAX_ID for key in counters)
+                            or summary["kept_rows"] != total_records):
+                        raise AcervoBrowserUnavailable("invalid_metadata")
+                    result["cleanup"] = {"state": summary["state"], **{key: summary[key] for key in counters}}
+                    if summary["unreadable_rows"]:
+                        result["verification"] = "unconfirmed"
             if self.search_index is not None:
                 result["search_index"] = self._search_reader().status()
             return result
@@ -189,7 +207,8 @@ class AcervoBrowser:
         if not isinstance(q, str) or len(q) > 128 or "\0" in q:
             raise ValueError("Filtro de fontes invalido.")
         q = q.strip()
-        with self._connection() as (connection, _settings):
+        budget = {}
+        with self._connection(budget=budget) as (connection, _settings):
             statement = "SELECT " + SOURCE_COLUMNS + " FROM fontes WHERE id>?"
             parameters = [after_id]
             if q:
@@ -197,11 +216,91 @@ class AcervoBrowser:
                 source_id = int(q) if q.isascii() and q.isdigit() and int(q) <= MAX_ID else -1
                 statement += " AND (id=? OR caminho LIKE ? ESCAPE '\\')"
                 parameters.extend((source_id, "%" + escaped + "%"))
-            parameters.append(limit + 1)
-            entries = [_source(row) for row in connection.execute(statement + " ORDER BY id LIMIT ?", parameters)]
-            result = {"sources": entries[:limit], "has_more": len(entries) > limit,
-                      "next_after_id": entries[limit - 1]["id"] if len(entries) > limit else None}
+            # Bound metadata work independently of the visible page size. A
+            # page of hidden sources must still have a forward continuation.
+            maximum_examined = 200
+            parameters.append(maximum_examined + 1)
+            rows = connection.execute(statement + " ORDER BY id LIMIT ?", parameters).fetchall()
+            entries, position, examined, hidden = [], after_id, 0, 0
+            has_more = scan_limited = False
+            for row in rows[:maximum_examined]:
+                if time.monotonic() >= budget["deadline"] - SEARCH_DEADLINE_MARGIN:
+                    if examined == 0:
+                        raise AcervoBrowserTimeout()
+                    has_more = scan_limited = True
+                    break
+                source = _source(row)
+                omitted = self._hidden_single_block_source(connection, source)
+                position, examined = source["id"], examined + 1
+                if omitted:
+                    hidden += 1
+                    continue
+                entries.append(source)
+                if len(entries) > limit:
+                    has_more = True
+                    # Keep the visible lookahead for the next request.
+                    position = entries[limit - 1]["id"]
+                    break
+            else:
+                if len(rows) > maximum_examined:
+                    has_more = scan_limited = True
+            result = {"sources": entries[:limit], "has_more": has_more,
+                      "next_after_id": position if has_more else None,
+                      "scan_limited": scan_limited, "examined_sources": examined,
+                      "hidden_sources": hidden}
         return result
+
+    def _hidden_single_block_source(self, connection, source):
+        """Hide only a confirmed sole binary descriptor, without reading BLOBs.
+
+        Source controls and the sole lot must be coherent. Unreadable or
+        ambiguous record data keeps its source visible; it is never evidence
+        that the source can be removed.
+        """
+        if source["format"] != "binary" or source["rows"] != 1:
+            return False
+        source_id = source["id"]
+        with self._pin_lock:
+            cache = getattr(self, "_source_visibility_cache", None)
+            if cache is None:
+                cache = self._source_visibility_cache = {}
+            if source_id in cache:
+                return cache[source_id]
+        lots = connection.execute(
+            "SELECT fonte_id,primeiro_id,ultimo_id,linhas FROM lotes WHERE fonte_id=? ORDER BY id LIMIT 2",
+            (source_id,)).fetchall()
+        if len(lots) != 1:
+            raise AcervoBrowserUnavailable("invalid_ledger")
+        owner, first, last, count = self._lot(lots[0])
+        if owner != source_id or count != 1 or first != last:
+            raise AcervoBrowserUnavailable("invalid_ledger")
+        try:
+            cursor = connection.execute(
+                "SELECT id,fonte_id,ordem,tipo,substr(dados,1,?) AS data_preview,"
+                "COALESCE(length(conteudo),0) AS binary_bytes,"
+                "conteudo IS NOT NULL AND typeof(conteudo)='blob' AS has_binary "
+                "FROM registros WHERE id=? LIMIT 1", (PREVIEW_CHARS + 1, first))
+            try:
+                row = cursor.fetchone()
+            finally:
+                cursor.close()
+        except (sqlite3.Error, UnicodeError) as error:
+            code = getattr(error, "sqlite_errorcode", None)
+            if type(code) is int and code & 0xff == sqlite3.SQLITE_INTERRUPT:
+                raise
+            return False
+        if (row is None or type(row["id"]) is not int or row["id"] != first
+                or type(row["fonte_id"]) is not int or row["fonte_id"] != source_id):
+            return False
+        data = row["data_preview"]
+        omitted = hidden_record_reason(
+            data, row["binary_bytes"], source_rows=1, source_format=source["format"],
+            ordinal=row["ordem"], has_binary=bool(row["has_binary"]), record_type=row["tipo"],
+            text_truncated=isinstance(data, str) and len(data) > PREVIEW_CHARS) == "single_binary"
+        with self._pin_lock:
+            if len(cache) < 100000:
+                cache[source_id] = omitted
+        return omitted
 
     @staticmethod
     def _query_text(q, *, required=False):
@@ -243,6 +342,20 @@ class AcervoBrowser:
         _integer(batch_mib, 1, 256)
         _integer(seconds, 1, 300)
         return self._scan(None, after_id, limit, "", index_build=True,
+                          row_limit=limit, byte_limit=batch_mib * 1024**2,
+                          query_seconds=seconds)
+
+    def copy_batch(self, after_id=0, limit=20000, batch_mib=32, seconds=60):
+        """Read full original rows, including hidden text and binary payloads.
+
+        Only the cleanup writer applies deletion rules. Nothing is truncated or
+        suppressed here, and each bounded source snapshot closes before writing.
+        """
+        _integer(after_id)
+        _integer(limit, 1, 200000)
+        _integer(batch_mib, 1, 256)
+        _integer(seconds, 1, 300)
+        return self._scan(None, after_id, limit, "", index_build=True, raw_copy=True,
                           row_limit=limit, byte_limit=batch_mib * 1024**2,
                           query_seconds=seconds)
 
@@ -326,7 +439,7 @@ class AcervoBrowser:
         code = getattr(error, "sqlite_errorcode", None)
         return type(code) is int and code & 0xff == sqlite3.SQLITE_CORRUPT
 
-    def _scan(self, source_id, after_id, limit, q, *, index_build=False,
+    def _scan(self, source_id, after_id, limit, q, *, index_build=False, raw_copy=False,
               row_limit=None, byte_limit=None, query_seconds=None):
         """Read bounded committed ranges, filtering hidden rows before matching.
 
@@ -350,6 +463,15 @@ class AcervoBrowser:
                     (source_id, after_id, MAX_LOTS + 1)).fetchall()
                 if not lots and source["rows"] and after_id == 0:
                     raise AcervoBrowserUnavailable("missing_ledger")
+            table_expression = "tabela_origem" if raw_copy else "substr(tabela_origem,1,256)"
+            type_expression = "tipo" if raw_copy else "substr(tipo,1,256)"
+            extra_columns = ""
+            if raw_copy:
+                columns = {row["name"]: row["type"].upper() for row in connection.execute("PRAGMA main.table_xinfo('registros')")}
+                if "id_original" in columns and columns["id_original"] != "INTEGER":
+                    raise AcervoBrowserUnavailable("invalid_schema")
+                origin = "id_original" if "id_original" in columns else "id"
+                extra_columns = ",conteudo AS full_binary," + origin + " AS source_original_id"
             needle = q.casefold()
             entries, position, previous_end = [], after_id, 0
             scanned_rows, input_bytes, skipped_rows = 0, 0, 0
@@ -377,9 +499,10 @@ class AcervoBrowser:
                 corrupt = False
                 try:
                     query = connection.execute(
-                        "SELECT id,fonte_id,ordem,substr(tabela_origem,1,256) AS tabela_origem,"
-                        "substr(tipo,1,256) AS tipo,dados AS full_data,"
-                        "COALESCE(length(conteudo),0) AS binary_bytes FROM registros "
+                        "SELECT id,fonte_id,ordem," + table_expression + " AS tabela_origem,"
+                        + type_expression + " AS tipo,dados AS full_data,"
+                        "COALESCE(length(conteudo),0) AS binary_bytes,conteudo IS NOT NULL AS has_binary"
+                        + extra_columns + " FROM registros "
                         "WHERE id>=? AND id<=? ORDER BY id LIMIT ?", (first_expected, end, expected_rows))
                     while lot_rows < expected_rows:
                         if time.monotonic() >= budget["deadline"] - SEARCH_DEADLINE_MARGIN:
@@ -398,12 +521,26 @@ class AcervoBrowser:
                                 or not isinstance(row["tabela_origem"], str) or not isinstance(row["tipo"], str)
                                 or data is not None and not isinstance(data, str)):
                             raise AcervoBrowserUnavailable("invalid_record")
+                        if raw_copy and (row["full_binary"] is not None and not isinstance(row["full_binary"], bytes)
+                                         or type(row["source_original_id"]) is not int
+                                         or not 0 < row["source_original_id"] <= MAX_ID):
+                            raise AcervoBrowserUnavailable("invalid_record")
                         lot_rows += 1
                         scanned_rows += 1
                         position = last_examined = row["id"]
                         input_bytes += len(data.encode("utf-8")) if data is not None else 0
-                        hidden = hidden_text_reason(data, row["binary_bytes"])
-                        if hidden is not None:
+                        if raw_copy:
+                            input_bytes += row["binary_bytes"]
+                        context = owners[owner] if global_scan else source
+                        hidden = None if raw_copy else hidden_record_reason(
+                            data, row["binary_bytes"], source_rows=context["rows"], source_format=context["format"],
+                            ordinal=row["ordem"], has_binary=bool(row["has_binary"]), record_type=row["tipo"])
+                        if raw_copy:
+                            entries.append({"id": row["id"], "source_id": owner, "ordinal": row["ordem"],
+                                            "table": row["tabela_origem"], "type": row["tipo"], "data": data,
+                                            "content": row["full_binary"], "binary_bytes": row["binary_bytes"],
+                                            "id_original": row["source_original_id"]})
+                        elif hidden is not None:
                             skipped_rows += 1
                         elif not q or data is not None and needle in data.casefold():
                             if index_build:

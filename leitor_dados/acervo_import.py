@@ -127,6 +127,8 @@ def _open_database(path, root, *, cache_mib, encoding, xml_backend="default"):
                                    "checkpoint TEXT NOT NULL)")
             _sync_directory(path.parent)
         settings = dict(connection.execute("SELECT chave,valor FROM configuracao"))
+        if settings.get("limpeza_politica"):
+            raise AcervoImportError("Esta e uma base limpa para consulta; nao retome a importacao nela.")
         if settings.get("formato") != "1" or settings.get("raiz") != str(root):
             raise AcervoImportError("Banco existente pertence a outra pasta ou versao.")
         if settings.get("encoding") != encoding:

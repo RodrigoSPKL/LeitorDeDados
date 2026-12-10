@@ -150,11 +150,14 @@ const context = {
     if (path === '/api/portal/acervo/status') {
       const result = {state: 'available', total_records: 503012345, total_sources: 4, verification: 'unconfirmed',
         ...(mode.startsWith('global-index-') ? {search_index: indexStatus()} : {})};
+      if (mode === 'cleaned-partial') Object.assign(result, {verification: 'recorded', cleanup: {unreadable_rows: 55}});
       if (holdOverview) { holdOverview = false; return new Promise(resolve => metadataReleases.push(() => resolve(ok(result)))); }
       return ok(result);
     }
     assert.equal(options.method, 'POST');
     if (path === '/api/portal/acervo/sources') {
+      if (mode === 'hidden-sources') return ok({sources: body.after_id ? [{...sources[0], id: 201}] : [],
+        has_more: !body.after_id, next_after_id: body.after_id ? null : 200, scan_limited: !body.after_id});
       const result = {sources: body.after_id ? [{...sources[0], id: 4, path: 'Fictitious final.csv'}] : sources,
         has_more: !body.after_id, next_after_id: body.after_id ? null : 3};
       if (holdSources) { holdSources = false; return new Promise(resolve => metadataReleases.push(() => resolve(ok(result)))); }
@@ -263,6 +266,23 @@ async function waitFor(predicate) {
   }
   assert.match(get('acervo-total-records').textContent, /503\.012\.345/);
   assert.equal(get('acervo-integrity').hidden, false);
+  if (mode === 'cleaned-partial') {
+    assert.match(get('acervo-integrity').textContent, /55 IDs ilegíveis/);
+    await fire('session-button');
+    assert.equal(get('acervo-integrity').hidden, true);
+    assert.doesNotMatch(get('acervo-integrity').textContent, /55/);
+    return;
+  }
+  if (mode === 'hidden-sources') {
+    assert.equal(get('acervo-source-list').children.length, 0);
+    assert.equal(get('acervo-sources-pagination').hidden, false);
+    assert.equal(get('acervo-sources-next').disabled, false);
+    await fire('acervo-sources-next');
+    const sourceCalls = calls.filter(call => call.path === '/api/portal/acervo/sources');
+    assert.equal(sourceCalls.at(-1).body.after_id, 200);
+    assert.equal(get('acervo-source-list').children.length, 1);
+    return;
+  }
   assert.equal(get('acervo-source-list').children.length, 3);
   assert.equal(calls.filter(call => call.path.endsWith('/records')).length, 0);
   if (mode === 'browse') {
@@ -688,6 +708,12 @@ class AcervoBrowserFrontendTests(unittest.TestCase):
 
     def test_expired_indexed_search_keeps_its_mode_and_candidate_cursor_after_login(self):
         self.run_mode("global-index-auth")
+
+    def test_cleanup_unreadable_origin_warning_survives_verified_target_and_clears_on_logout(self):
+        self.run_mode("cleaned-partial")
+
+    def test_source_pages_with_only_hidden_sources_keep_the_server_continuation(self):
+        self.run_mode("hidden-sources")
 
 
 if __name__ == "__main__":

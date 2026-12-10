@@ -41,6 +41,8 @@ Para reunir CSV/TXT, DBF, Access, Excel, SQLite e os demais arquivos em **um ban
 
 Para analisar esse acervo na interface existente, use a aba **Analisar fontes** do [portal](docs/portal-consulta.md#analisar-o-acervo-por-fonte_id). A navegação por `fonte_id` abre diretamente os registros; a [busca global indexada](docs/busca-acervo-indexada.md) usa um índice FTS5 separado, preparado uma vez e retomável, para evitar reler centenas de milhões de registros a cada consulta. CPF e telefone têm indexação numérica específica. Textos vazios, os cabeçalhos definidos e as linhas separadoras são ocultados antes de chegar ao navegador. O original permanece somente para leitura; cobertura parcial e intervalos não indexados são informados.
 
+Para excluir fisicamente as linhas ocultadas e as fontes binárias com um único bloco confirmado, use a [limpeza do acervo](docs/limpeza-acervo.md). Ela gera uma cópia verificada, preserva os demais dados e suas repetições, reconstrói os controles e mantém a origem como segurança. O portal deve usar a nova base e seu novo índice.
+
 Para apenas descompactar RARs e mover os compactados concluídos para `backup`, sem importar para o banco, usar o [script de extração e backup](docs/descompactar-rars.md). Ele também trata os conjuntos multipartes identificados pelo descompactador.
 
 Para extrair ZIP, RAR, 7z e TAR recursivamente, guardar os compactados em `backup` e reunir os arquivos finais na raiz da pasta, use a [extração com organização da raiz](docs/extrair-achatar.md). Ela trata compactados aninhados e conflitos de nomes, sem sobrescrever os arquivos existentes.

@@ -108,8 +108,12 @@ def _process_reason(pid, original_start):
         return "process_ended"
 
 
-def prefetch(pid, database, seconds=60, window_mib=16, progress=None):
-    """Read bounded windows ahead of descending target reads; return metrics."""
+def prefetch(pid, database, seconds=60, window_mib=16, progress=None, *, stop_event=None):
+    """Read bounded windows ahead of descending target reads; return metrics.
+
+    An optional Event-compatible cancellation flag interrupts polling waits and
+    prevents new window reads. An already-running OS read cannot be interrupted.
+    """
     if not _supported_platform():
         raise PrefetchError("Este auxiliar exige Linux x86_64.")
     if type(pid) is not int or pid <= 0:
@@ -121,6 +125,9 @@ def prefetch(pid, database, seconds=60, window_mib=16, progress=None):
         raise PrefetchError("window-mib precisa estar entre 4 e 64.")
     if progress is not None and not callable(progress):
         raise PrefetchError("Callback de progresso invalido.")
+    if stop_event is not None and (not callable(getattr(stop_event, "is_set", None))
+                                   or not callable(getattr(stop_event, "wait", None))):
+        raise PrefetchError("Evento de cancelamento invalido.")
     descriptor = None
     try:
         original_start = process_start(pid)
@@ -163,6 +170,9 @@ def prefetch(pid, database, seconds=60, window_mib=16, progress=None):
 
         report("prefetch_starting")
         while reason is None:
+            if stop_event is not None and stop_event.is_set():
+                reason = "cancelled"
+                break
             if time.monotonic() >= deadline:
                 reason = "deadline"
                 break
@@ -194,6 +204,9 @@ def prefetch(pid, database, seconds=60, window_mib=16, progress=None):
                             continue
                         position = start
                         while position < end:
+                            if stop_event is not None and stop_event.is_set():
+                                reason = "cancelled"
+                                break
                             if time.monotonic() >= deadline:
                                 reason = "deadline"
                                 break
@@ -202,6 +215,9 @@ def prefetch(pid, database, seconds=60, window_mib=16, progress=None):
                                 break
                             if not _unchanged(descriptor, database, identity):
                                 reason = "database_changed"
+                                break
+                            if stop_event is not None and stop_event.is_set():
+                                reason = "cancelled"
                                 break
                             block = os.pread(descriptor, min(MIB, end - position), position)
                             if not block:
@@ -216,7 +232,11 @@ def prefetch(pid, database, seconds=60, window_mib=16, progress=None):
             if time.monotonic() - last_report >= 10:
                 report("prefetch_progress")
             if reason is None:
-                time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+                delay = min(0.05, max(0, deadline - time.monotonic()))
+                if stop_event is None:
+                    time.sleep(delay)
+                else:
+                    stop_event.wait(delay)
         return report("prefetch_complete", reason)
     except OSError as error:
         name = errno.errorcode.get(error.errno, "desconhecido")

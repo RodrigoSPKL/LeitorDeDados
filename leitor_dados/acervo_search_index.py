@@ -16,7 +16,7 @@ import unicodedata
 from .acervo_browser import (AcervoBrowser, AcervoBrowserTimeout, AcervoBrowserUnavailable,
                              MAX_ID, PREVIEW_CHARS, SEARCH_DEADLINE_MARGIN, _integer)
 from .acervo_diagnostics import _identity, _real
-from .acervo_visibility import hidden_text_reason
+from .acervo_visibility import hidden_record_reason
 
 
 APPLICATION_ID = 0x4C444153
@@ -280,7 +280,7 @@ class AcervoSearchIndex:
                         try:
                             cursor = source.execute(
                                 "SELECT id,fonte_id,ordem,substr(tabela_origem,1,256),substr(tipo,1,256),dados,"
-                                "COALESCE(length(conteudo),0) FROM registros WHERE id=?", (identifier,))
+                                "COALESCE(length(conteudo),0),conteudo IS NOT NULL FROM registros WHERE id=?", (identifier,))
                             row = cursor.fetchone()
                         except sqlite3.Error as error:
                             if not self.browser._corrupt_error(error):
@@ -308,11 +308,14 @@ class AcervoSearchIndex:
                         position = last_examined = identifier
                         scanned += 1
                         examined += 1
-                        if hidden_text_reason(data, binary) is not None:
+                        if owner not in owners:
+                            owners[owner] = self.browser._source_by_id(source, owner)
+                        context = owners[owner]
+                        if hidden_record_reason(data, binary, source_rows=context["rows"],
+                                                source_format=context["format"], ordinal=row[2],
+                                                record_type=row[4], has_binary=bool(row[7])) is not None:
                             hidden += 1
                         elif data is not None and needle in data.casefold():
-                            if owner not in owners:
-                                owners[owner] = self.browser._source_by_id(source, owner)
                             records.append({"id": identifier, "source_id": owner, "ordinal": row[2],
                                             "table": row[3], "type": row[4],
                                             "data_preview": data[:PREVIEW_CHARS],
