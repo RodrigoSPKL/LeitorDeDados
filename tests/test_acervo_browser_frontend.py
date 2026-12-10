@@ -52,6 +52,7 @@ const get = id => { assert.ok(elements.has(id), 'Actual HTML must contain ' + id
 const calls = [];
 let signedIn = mode !== 'auth';
 let denyNext = false;
+let failQueryOnce = false;
 let holdNext = false;
 let holdOverview = false;
 let holdSources = false;
@@ -110,9 +111,35 @@ const context = {
         empty(108, '{"texto":""}', {binary_bytes: 20}), empty(109, '{"texto":"0"}'),
       ], has_more: !body.after_id, next_after_id: !body.after_id ? 102 : null});
     }
+    if (mode === 'decorative-text') {
+      const item = (id, value, extra = {}) => ({...record(sources[0], id), data_preview: JSON.stringify({texto: value}), ...extra});
+      const titles = ['Legal Entity Data - Basic', '01 - Dados de Pessoa Física - Básico'];
+      const records = !body.after_id ? [item(101, ''), item(102, ' ' + titles[0] + '\n'), item(103, titles[1]),
+        item(104, '——————'), item(105, '······'), item(106, ' \t— · —\n')] : [
+        item(201, ' '), item(202, titles[0] + ' additional'), item(203, titles[1].toLowerCase()),
+        item(204, '— detalhe'), item(205, '· Bairro'), item(206, '---'), item(207, '•'),
+        item(208, titles[0], {data_preview: JSON.stringify({texto: titles[0], outro: 'FICTITIOUS'})}),
+        item(209, titles[0], {binary_bytes: 8}), item(210, titles[1], {text_truncated: true}),
+        item(211, titles[0], {data_preview: '{"texto":'}), item(212, 0), item(213, '—'), item(214, '·'),
+        item(215, '——'), item(216, '· ·'),
+      ];
+      return ok({source: sources[0], records, has_more: !body.after_id, next_after_id: !body.after_id ? 108 : null});
+    }
     if (denyNext) { denyNext = false; signedIn = false; return error(401, 'Entre com sua chave.'); }
     if (body.source_id === 3) return error(503, 'Este trecho está indisponível. Escolha outra fonte ou outro ID.');
     const source = sources.find(source => source.id === body.source_id);
+    if (body.q) {
+      if (failQueryOnce) { failQueryOnce = false; return error(503, 'Trecho temporariamente indisponível.'); }
+      const result = {source, records: body.after_id === 2000 ? [{...record(source, 3000), data_preview: '{"texto":"PREVIEW_WITHOUT_TERM"}', text_truncated: true}] : [],
+        query: body.q, scanned_rows: body.after_id === 4000 ? 2 : 2000, scan_limited: body.after_id !== 4000,
+        has_more: body.after_id !== 4000, next_after_id: body.after_id === 4000 ? null : body.after_id === 2000 ? 4000 : 2000};
+      if (holdNext) {
+        holdNext = false;
+        const stale = {...result, records: [{...record(source, 500), data_preview: '{"texto":"STALE_QUERY_RESULT"}'}]};
+        return new Promise(resolve => { release = () => resolve(ok(stale)); });
+      }
+      return ok(result);
+    }
     const result = {source, records: [record(source, source.id * 10 + (body.after_id ? 2 : 0))],
       has_more: source.id === 1 && !body.after_id, next_after_id: source.id === 1 && !body.after_id ? 10 : null};
     if (holdNext) { holdNext = false; return new Promise(resolve => { release = () => resolve(ok(result)); }); }
@@ -122,6 +149,7 @@ const context = {
 async function settle() { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); }
 async function fire(id, event = 'click') { for (const fn of get(id).listeners[event] || []) fn({preventDefault() {}}); await settle(); }
 async function choose(id) { get('acervo-source-id').value = String(id); await fire('acervo-source-open', 'submit'); }
+async function searchRecords(query) { get('acervo-record-query').value = query; await fire('acervo-record-search', 'submit'); }
 async function login() { get('access-key').value = 'FICTITIOUS_ACCESS_KEY_ONLY'; await fire('login-form', 'submit'); }
 (async () => {
   vm.runInNewContext(fs.readFileSync(portalPath, 'utf8'), context, {filename: portalPath});
@@ -186,6 +214,81 @@ async function login() { get('access-key').value = 'FICTITIOUS_ACCESS_KEY_ONLY';
     await fire('acervo-records-previous');
     assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 0);
     assert.equal(get('acervo-record-list').children.length, 0);
+  }
+  if (mode === 'decorative-text') {
+    await choose(1);
+    assert.equal(get('acervo-record-list').children.length, 0);
+    assert.match(get('acervo-records-summary').textContent, /6 linhas de texto auxiliar ocultas/);
+    assert.equal(get('acervo-records-next').disabled, false);
+    await fire('acervo-records-next');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 108);
+    assert.equal(get('acervo-record-list').children.length, 16);
+    for (let id = 201; id <= 216; id++) assert.match(get('acervo-record-list').textContent, new RegExp('Registro ' + id));
+    assert.equal(get('acervo-records-next').disabled, true);
+  }
+  if (mode === 'record-search') {
+    await choose(1);
+    await searchRecords('needle');
+    const searchRequest = calls.filter(call => call.path.endsWith('/records')).at(-1);
+    assert.equal(searchRequest.body.source_id, 1);
+    assert.equal(searchRequest.body.q, 'needle');
+    assert.equal(searchRequest.body.after_id, 0);
+    assert.equal(get('acervo-record-list').children.length, 0);
+    assert.match(get('acervo-records-summary').textContent, /Nenhum resultado neste trecho/);
+    assert.doesNotMatch(get('acervo-records-summary').textContent, /fim da fonte/);
+    assert.equal(get('acervo-records-next').disabled, false);
+    assert.equal(get('acervo-records-next').textContent, 'Continuar busca');
+    const beforeNext = calls.filter(call => call.path.endsWith('/records')).length;
+    await settle();
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).length, beforeNext, 'No automatic source-wide scan');
+    await fire('acervo-records-next');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 2000);
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.q, 'needle');
+    assert.match(get('acervo-record-list').textContent, /Registro 3\.000/);
+    assert.match(get('acervo-record-list').textContent, /termo pode estar fora desta prévia/);
+    await fire('people-tab'); await fire('acervo-tab');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.q, 'needle');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 2000);
+    await fire('acervo-records-next');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 4000);
+    assert.equal(get('acervo-records-next').disabled, true);
+    assert.match(get('acervo-records-summary').textContent, /leitura chegou ao fim da fonte/);
+    await fire('acervo-records-previous');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 2000);
+    await searchRecords('different');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 0);
+    assert.equal(get('acervo-records-previous').disabled, true);
+    failQueryOnce = true; await searchRecords('retry-query');
+    assert.equal(get('acervo-records-retry').hidden, false);
+    await fire('acervo-records-retry');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.q, 'retry-query');
+    denyNext = true; await searchRecords('reauth-query');
+    assert.equal(get('login-dialog').open, true);
+    await login();
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.q, 'reauth-query');
+    await fire('acervo-record-search-clear');
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.after_id, 0);
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.q, undefined);
+    assert.equal(get('acervo-record-query').value, '');
+    await searchRecords('before-source-change'); await choose(2);
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.source_id, 2);
+    assert.equal(calls.filter(call => call.path.endsWith('/records')).at(-1).body.q, undefined);
+    assert.ok(calls.every(call => !call.path.includes('?')));
+  }
+  if (mode === 'query-stale') {
+    await choose(1);
+    holdNext = true; await searchRecords('old-query');
+    const pending = calls.filter(call => call.path.endsWith('/records')).at(-1);
+    await searchRecords('new-query');
+    assert.equal(pending.signal.aborted, true);
+    release(); await settle();
+    assert.equal(get('acervo-record-query').value, 'new-query');
+    assert.equal(get('acervo-record-list').children.length, 0);
+    assert.doesNotMatch(get('acervo-record-list').textContent, /STALE_QUERY_RESULT/);
+    assert.match(get('acervo-records-summary').textContent, /Nenhum resultado neste trecho/);
+    await fire('session-button');
+    assert.equal(get('acervo-record-query').value, '');
+    assert.equal(get('acervo-record-search').hidden, true);
   }
   if (mode === 'stale') {
     holdNext = true; await choose(1);
@@ -271,6 +374,15 @@ class AcervoBrowserFrontendTests(unittest.TestCase):
 
     def test_empty_text_records_are_hidden_without_losing_the_server_cursor_or_other_content(self):
         self.run_mode("empty-text")
+
+    def test_only_exact_text_titles_and_decorative_separators_are_hidden(self):
+        self.run_mode("decorative-text")
+
+    def test_record_query_stays_in_selected_source_and_preserves_bounded_search_cursors(self):
+        self.run_mode("record-search")
+
+    def test_changed_query_aborts_old_result_and_logout_clears_the_search(self):
+        self.run_mode("query-stale")
 
 
 if __name__ == "__main__":

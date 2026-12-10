@@ -79,6 +79,7 @@ class AcervoPortalApiTests(unittest.TestCase):
         cases = [({"source_id": value}, "records") for value in (True, 1.5, "1", 0, -1, 2**53)]
         cases += [({"source_id": 1, "after_id": value}, "records") for value in (True, -1, 2**53)]
         cases += [({"source_id": 1, "limit": value}, "records") for value in (0, 51, True)]
+        cases += [({"source_id": 1, "q": value}, "records") for value in (True, 12, [], None, "x" * 257)]
         cases += [({"q": "FICTITIOUS_PRIVATE_" * 30}, "sources"), ({"limit": 101}, "sources"),
                   ({"after_id": "1"}, "sources"), ({"database": "PRIVATE_PATH"}, "sources")]
         for body, path in cases:
@@ -88,6 +89,15 @@ class AcervoPortalApiTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE", response.text)
         self.assertEqual(self.client.post("/api/portal/acervo/sources", json={"q": "x" * 70000}).status_code, 413)
         self.assertEqual(self.store.calls, [])
+
+    def test_record_search_passes_source_and_literal_query_in_body_without_echoing_validation_errors(self):
+        self.login()
+        query = "FICTITIOUS ' OR 1=1 -- %_"
+        response = self.client.post("/api/portal/acervo/records",
+                                    json={"source_id": 2, "q": query, "after_id": 30, "limit": 5})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.request.url.query, b"")
+        self.assertEqual(self.store.calls[-1], ("records", 2, {"q": query, "after_id": 30, "limit": 5}))
 
     def test_corrupt_unavailable_timeout_and_unknown_errors_never_echo_private_messages(self):
         self.login()

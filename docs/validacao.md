@@ -4,7 +4,7 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 
 ## Verificações realizadas
 
-**724 testes distintos foram verificados: 714 passaram e 10 foram ignorados** no Windows: seis exigem links simbólicos indisponíveis neste ambiente, três exigem SIGSEGV POSIX e um exige CPython 3.12/Linux com alocador de depuração. A execução completa cobriu 721 casos; os módulos atualizados do navegador de fontes e da interface foram conferidos separadamente, incluindo três regressões adicionais. Também foram executadas as verificações por CLI e HTTP abaixo.
+**744 testes automatizados foram executados: 734 passaram e 10 foram ignorados** no Windows: seis exigem links simbólicos indisponíveis neste ambiente, três exigem SIGSEGV POSIX e um exige CPython 3.12/Linux com alocador de depuração. Também foram executadas as verificações por CLI e HTTP abaixo.
 
 - Testes automatizados de importação CSV/JSONL, normalização, zeros iniciais, lotes, fontes mistas, falhas e publicação de versões.
 - Testes de descoberta e extração recursiva ZIP, ZIP64 e TAR com gzip/bzip2/xz; cache, diretórios aninhados, preservação dos originais, limites de expansão, metadados e caminhos inválidos.
@@ -49,6 +49,8 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 A inspeção visual da interface original do catálogo não foi concluída: a ferramenta de automação interrompeu a execução porque não conseguiu confirmar o endereço atual do navegador com segurança. Isso não afetou os testes HTTP ou as operações SQLite. O novo portal independente foi posteriormente inspecionado no Chrome, conforme descrito acima.
 
 ## Repetir os testes
+
+Busca textual por fonte e filtros de apresentação: 16 regressões adicionais conferem busca literal Unicode no JSON completo, incluindo valores além da prévia, escopo da fonte, chaves, acentos e metacaracteres sem interpretação SQL. A continuação segue o último ID examinado, sem descartar uma correspondência de lookahead; trechos sem resultados continuam até uma correspondência posterior ou o fim. Orçamentos de registros, bytes UTF-8, intervalos e tempo cooperativo foram conferidos, incluindo um registro maior que o orçamento e falta de progresso que retorna erro. Corrupção real, lacunas e fonte divergente em linhas que não correspondem à busca continuam sendo erros; não há índices novos nem escrita no banco. Três regressões da interface conferem os dois cabeçalhos exatos e separadores, consulta preservada entre páginas e reautenticação, reinício ao trocar/limpar busca e bloqueio de resposta de pesquisa antiga. A API confere texto literal no corpo e recusa de tipos e tamanhos inválidos. Os 61 testes relacionados passaram no Windows e Linux/WSL com Python 3.12.16. A busca é por trechos e não foi medida no HD real com centenas de milhões de registros; prévias permanecem limitadas e os bytes físicos lidos podem exceder o orçamento de texto examinado.
 
 Ocultação de texto vazio na tela: uma regressão executa os scripts reais e confere página inteiramente composta por `{"texto":""}`, avanço pelo cursor original do servidor e retorno à página anterior. Texto com espaços, outros campos, JSON inválido, prévia truncada e conteúdo binário continuam exibidos. A contagem visível informa os itens ocultos e não altera os contadores do banco. Os nove testes da interface do portal passaram no Windows e Linux/WSL; não há consulta SQL nova nem remoção de registros.
 

@@ -5,7 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const numbers = new Intl.NumberFormat('pt-BR');
   const state = {configured: false, active: false, overview: false, sourceLoaded: false, source: null,
-    q: '', sourcePage: 0, sourceHistory: [0], sourceNext: null, page: 0, history: [0], next: null,
+    q: '', recordQuery: '', sourcePage: 0, sourceHistory: [0], sourceNext: null, page: 0, history: [0], next: null,
     requests: {}, generations: {overview: 0, sources: 0, records: 0}, lastRead: null, resumeRead: null};
 
   function node(tag, className, text) {
@@ -46,14 +46,15 @@
   }
   function resetPrivate() {
     ['overview', 'sources', 'records'].forEach(abort);
-    Object.assign(state, {overview: false, sourceLoaded: false, source: null, q: '', sourcePage: 0,
+    Object.assign(state, {overview: false, sourceLoaded: false, source: null, q: '', recordQuery: '', sourcePage: 0,
       sourceHistory: [0], sourceNext: null, page: 0, history: [0], next: null, lastRead: null, resumeRead: null});
     ['acervo-source-list', 'acervo-record-list'].forEach((id) => $(id).replaceChildren());
     ['acervo-total-records', 'acervo-total-sources'].forEach((id) => { $(id).textContent = '—'; });
     ['acervo-sources-loading', 'acervo-records-loading', 'acervo-sources-pagination', 'acervo-records-pagination',
-      'acervo-jump-form', 'acervo-records-retry', 'acervo-integrity'].forEach((id) => { $(id).hidden = true; });
+      'acervo-jump-form', 'acervo-record-search', 'acervo-record-search-clear', 'acervo-records-retry', 'acervo-integrity'].forEach((id) => { $(id).hidden = true; });
     notice('acervo-notice', ''); notice('acervo-records-notice', '');
     $('acervo-source-query').value = ''; $('acervo-source-id').value = ''; $('acervo-after-id').value = '0';
+    $('acervo-record-query').value = '';
     $('acervo-source-title').textContent = 'Escolha um arquivo ao lado.';
     $('acervo-source-label').textContent = 'EXPLORE UMA FONTE';
     $('acervo-source-meta').textContent = 'A prévia preserva os campos de cada fonte, inclusive registros repetidos.';
@@ -89,7 +90,7 @@
     if (!state.overview) loadOverview();
     if (!state.sourceLoaded) loadSources(state.q, state.sourceHistory[state.sourcePage] || 0, state.sourcePage);
     if (state.resumeRead && state.source) {
-      const read = state.resumeRead; state.resumeRead = null; loadRecords(read.sourceId, read.after, read.page);
+      const read = state.resumeRead; state.resumeRead = null; loadRecords(read.sourceId, read.after, read.page, read.query);
     }
   }
   async function loadOverview() {
@@ -169,6 +170,7 @@
       count(source.rows) + ' registros contabilizados', sourceState(source)].join(' · ');
     $('acervo-source-id').value = String(source.id);
     $('acervo-jump-form').hidden = false;
+    $('acervo-record-search').hidden = false;
     document.querySelectorAll('.source-choice').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.sourceId === String(source.id))));
   }
   function selectSource(id, source) {
@@ -176,20 +178,25 @@
     if (sourceId === null) { notice('acervo-notice', 'Informe um fonte_id inteiro e positivo.'); return; }
     if (needsLogin(() => selectSource(sourceId, source))) return;
     abort('records');
-    state.source = source || {id: sourceId}; state.page = 0; state.history = [0]; state.next = null;
+    state.source = source || {id: sourceId}; state.page = 0; state.history = [0]; state.next = null; state.recordQuery = ''; state.resumeRead = null;
     $('acervo-after-id').value = '0';
+    $('acervo-record-query').value = ''; $('acervo-record-search-clear').hidden = true;
     showSource(state.source);
     loadRecords(sourceId, 0, 0);
   }
-  function emptyTextRecord(record) {
-    if (record.text_truncated || record.binary_bytes || typeof record.data_preview !== 'string' || record.data_preview.length > 8192) return false;
+  function hiddenTextRecord(record) {
+    if (record.text_truncated || record.binary_bytes || typeof record.data_preview !== 'string' || record.data_preview.length > 8192) return null;
     try {
       const data = JSON.parse(record.data_preview);
-      return data !== null && typeof data === 'object' && !Array.isArray(data) &&
-        Object.keys(data).length === 1 && Object.prototype.hasOwnProperty.call(data, 'texto') && data.texto === '';
-    } catch (_error) { return false; }
+      if (data === null || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 1 ||
+          !Object.prototype.hasOwnProperty.call(data, 'texto') || typeof data.texto !== 'string') return null;
+      if (data.texto === '') return 'empty';
+      const text = data.texto.trim();
+      if (text === 'Legal Entity Data - Basic' || text === '01 - Dados de Pessoa Física - Básico') return 'title';
+      return text && /^[\s\u2014\u00b7]+$/u.test(text) && text.replace(/\s/gu, '').length >= 3 ? 'separator' : null;
+    } catch (_error) { return null; }
   }
-  function recordCard(record) {
+  function recordCard(record, query) {
     const card = node('article', 'archive-record');
     const heading = node('div', 'archive-record-heading');
     heading.append(node('h3', '', 'Registro ' + count(record.id)), node('span', 'source-format', record.type || 'registro'));
@@ -216,47 +223,68 @@
       detail.append(node('summary', '', 'Ver prévia original'), node('pre', 'archive-raw', raw));
       card.append(detail);
       if (record.text_truncated) card.append(node('p', 'preview-note', 'Prévia limitada. O conteúdo completo permanece no banco.'));
+      if (query && record.text_truncated) card.append(node('p', 'preview-note', 'A busca considera o texto completo do registro; o termo pode estar fora desta prévia.'));
     }
     return card;
   }
-  async function loadRecords(sourceId, after = 0, page = 0) {
-    if (needsLogin(() => loadRecords(sourceId, after, page))) return;
+  async function loadRecords(sourceId, after = 0, page = 0, query = state.recordQuery) {
+    if (needsLogin(() => loadRecords(sourceId, after, page, query))) return;
     if (!state.source) showSource({id: sourceId});
     const request = begin('records');
-    state.lastRead = {sourceId, after, page};
+    state.recordQuery = query;
+    $('acervo-record-query').value = query;
+    $('acervo-record-search-clear').hidden = !query;
+    state.lastRead = {sourceId, after, page, query};
     $('acervo-record-list').replaceChildren();
     $('acervo-records-empty').hidden = true; $('acervo-records-loading').hidden = false;
+    $('acervo-records-loading').textContent = query ? 'Buscando neste trecho da fonte…' : 'Lendo os registros desta fonte…';
     $('acervo-records-pagination').hidden = true; $('acervo-records-retry').hidden = true;
     $('acervo-records-summary').textContent = '';
     notice('acervo-records-notice', '');
     try {
-      const response = await portal.post('/api/portal/acervo/records', {source_id: sourceId, after_id: after, limit: 25}, request.controller.signal);
+      const response = await portal.post('/api/portal/acervo/records', {source_id: sourceId, after_id: after, limit: 25, ...(query ? {q: query} : {})}, request.controller.signal);
       const result = await response.json();
       if (!current('records', request) || !state.source || state.source.id !== sourceId) return;
       if (result.source) showSource(result.source);
       const fetchedRecords = Array.isArray(result.records) ? result.records : [];
-      const records = fetchedRecords.filter(record => !emptyTextRecord(record));
+      const hiddenKinds = fetchedRecords.map(hiddenTextRecord);
+      const records = fetchedRecords.filter((_record, index) => !hiddenKinds[index]);
       const hiddenCount = fetchedRecords.length - records.length;
-      const hiddenSummary = hiddenCount ? count(hiddenCount) + (hiddenCount === 1 ? ' registro com texto vazio oculto.' : ' registros com texto vazio ocultos.') : '';
+      const onlyEmpty = hiddenKinds.every(kind => !kind || kind === 'empty');
+      const hiddenSummary = hiddenCount ? count(hiddenCount) + (onlyEmpty ?
+        (hiddenCount === 1 ? ' registro com texto vazio oculto.' : ' registros com texto vazio ocultos.') :
+        (hiddenCount === 1 ? ' linha de texto auxiliar oculta.' : ' linhas de texto auxiliar ocultas.')) : '';
       state.page = page; state.next = result.has_more ? integer(result.next_after_id, true) : null;
       state.history[page] = after;
-      $('acervo-record-list').replaceChildren(...records.map(recordCard));
+      $('acervo-record-list').replaceChildren(...records.map(record => recordCard(record, query)));
       $('acervo-records-pagination').hidden = !records.length && state.next === null && page === 0;
-      $('acervo-records-page').textContent = 'Trecho ' + count(page + 1);
+      $('acervo-records-page').textContent = (query ? 'Trecho da busca ' : 'Trecho ') + count(page + 1);
+      $('acervo-records-next').textContent = query ? 'Continuar busca' : 'Próximo trecho';
       $('acervo-records-previous').disabled = page === 0;
       $('acervo-records-next').disabled = state.next === null;
-      $('acervo-records-summary').textContent = records.length ? count(records.length) + ' registros neste trecho. Os IDs podem ter intervalos entre as fontes.' + (hiddenSummary ? ' ' + hiddenSummary : '') :
-        hiddenCount ? hiddenSummary + (state.next !== null ? ' Use Próximo trecho para continuar.' : ' Nenhum registro com conteúdo para exibir neste trecho.') :
-          result.scan_limited ? 'Nenhum registro neste trecho. Continue para examinar os próximos intervalos.' : 'Nenhum registro encontrado depois deste ID nesta fonte.';
-      if (result.scan_limited) notice('acervo-records-notice', 'A leitura deste trecho foi limitada. Use Próximo trecho para continuar.');
+      const nextLabel = query ? 'Continuar busca' : 'Próximo trecho';
+      const scannedSummary = query && Number.isSafeInteger(result.scanned_rows) ? ' ' + count(result.scanned_rows) + ' registros examinados neste trecho.' : '';
+      $('acervo-records-summary').textContent = (records.length ? count(records.length) + (query ? ' registros encontrados neste trecho.' : ' registros neste trecho. Os IDs podem ter intervalos entre as fontes.') + (hiddenSummary ? ' ' + hiddenSummary : '') :
+        hiddenCount ? hiddenSummary + (state.next !== null ? ' Use ' + nextLabel + ' para continuar.' : ' Nenhum registro com conteúdo para exibir neste trecho.') :
+          state.next !== null ? 'Nenhum resultado neste trecho. Use ' + nextLabel + ' para procurar nos próximos registros.' :
+            query ? 'Nenhum resultado neste trecho. A leitura chegou ao fim da fonte.' : 'Nenhum registro encontrado depois deste ID nesta fonte.') + scannedSummary;
+      if (result.scan_limited) notice('acervo-records-notice', 'A leitura deste trecho foi limitada. Use ' + nextLabel + ' para continuar.');
       $('acervo-live-status').textContent = count(records.length) + ' registros exibidos da fonte ' + sourceId + '.' + (hiddenSummary ? ' ' + hiddenSummary : '');
     } catch (error) {
       if (!current('records', request) || error.name === 'AbortError') return;
-      handleError(error, 'acervo-records-notice', () => loadRecords(sourceId, after, page));
+      handleError(error, 'acervo-records-notice', () => loadRecords(sourceId, after, page, query));
       $('acervo-records-retry').hidden = false;
     } finally {
       if (current('records', request)) $('acervo-records-loading').hidden = true;
     }
+  }
+
+  function applyRecordQuery(query) {
+    if (!state.source) { notice('acervo-records-notice', 'Selecione uma fonte antes de buscar.'); return; }
+    if (query.length > 256) { notice('acervo-records-notice', 'Use até 256 caracteres na busca.'); return; }
+    state.recordQuery = query; state.history = [0]; state.page = 0; state.next = null; state.resumeRead = null;
+    $('acervo-after-id').value = '0';
+    loadRecords(state.source.id, 0, 0, query);
   }
 
   $('people-tab').addEventListener('click', () => activate(false));
@@ -265,6 +293,8 @@
   $('acervo-login-button').addEventListener('click', () => portal.requireLogin(() => { if (state.active) start(); }));
   $('acervo-source-search').addEventListener('submit', (event) => { event.preventDefault(); loadSources($('acervo-source-query').value.trim().slice(0, 128)); });
   $('acervo-source-open').addEventListener('submit', (event) => { event.preventDefault(); selectSource($('acervo-source-id').value.trim()); });
+  $('acervo-record-search').addEventListener('submit', (event) => { event.preventDefault(); applyRecordQuery($('acervo-record-query').value.trim()); });
+  $('acervo-record-search-clear').addEventListener('click', () => { $('acervo-record-query').value = ''; applyRecordQuery(''); });
   $('acervo-sources-next').addEventListener('click', () => { if (state.sourceNext !== null) loadSources(state.q, state.sourceNext, state.sourcePage + 1); });
   $('acervo-sources-previous').addEventListener('click', () => { if (state.sourcePage > 0) loadSources(state.q, state.sourceHistory[state.sourcePage - 1], state.sourcePage - 1); });
   $('acervo-records-next').addEventListener('click', () => { if (state.source && state.next !== null) loadRecords(state.source.id, state.next, state.page + 1); });
@@ -275,7 +305,7 @@
     if (state.source) { state.history = [after]; loadRecords(state.source.id, after, 0); }
   });
   $('acervo-first-page').addEventListener('click', () => { if (state.source) { state.history = [0]; $('acervo-after-id').value = '0'; loadRecords(state.source.id); } });
-  $('acervo-records-retry').addEventListener('click', () => { if (state.lastRead) { const r = state.lastRead; loadRecords(r.sourceId, r.after, r.page); } });
+  $('acervo-records-retry').addEventListener('click', () => { if (state.lastRead) { const r = state.lastRead; loadRecords(r.sourceId, r.after, r.page, r.query); } });
   portal.onSession((signedIn) => { if (!signedIn) resetPrivate(); else if (state.active) start(); });
   portal.onStatus((status) => {
     const configured = Boolean(status.acervo && status.acervo.configured);

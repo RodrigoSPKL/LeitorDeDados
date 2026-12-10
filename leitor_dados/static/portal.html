@@ -102,6 +102,10 @@
         </aside>
         <div class="source-workspace">
           <header class="source-overview"><p class="eyebrow" id="acervo-source-label">EXPLORE UMA FONTE</p><h2 id="acervo-source-title">Escolha um arquivo ao lado.</h2><p id="acervo-source-meta">A prévia preserva os campos de cada fonte, inclusive registros repetidos.</p></header>
+          <form id="acervo-record-search" class="acervo-record-search" autocomplete="off" hidden>
+            <label for="acervo-record-query">Buscar nesta base</label><div class="acervo-record-search-box"><input id="acervo-record-query" type="search" maxlength="256" placeholder="Digite um nome, documento ou outro conteúdo" spellcheck="false"><button id="acervo-record-search-submit" class="button primary" type="submit">Buscar</button><button id="acervo-record-search-clear" class="text-button" type="button" hidden>Limpar busca</button></div>
+            <p>Busca nos conteúdos textuais da fonte selecionada, por trechos. Continue para examinar os próximos registros.</p>
+          </form>
           <form id="acervo-jump-form" class="acervo-jump" autocomplete="off" hidden><label for="acervo-after-id">Começar depois do ID<input id="acervo-after-id" type="text" inputmode="numeric" maxlength="16" value="0" spellcheck="false"></label><button class="button secondary" type="submit">Ir para o trecho</button><button id="acervo-first-page" class="text-button" type="button">Voltar ao início</button></form>
           <p id="acervo-records-notice" class="notice" role="alert" hidden></p><button id="acervo-records-retry" class="text-button retry-records" type="button" hidden>Tentar este trecho novamente</button>
           <p id="acervo-records-loading" class="progress-label" role="status" hidden>Lendo os registros desta fonte…</p>

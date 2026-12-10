@@ -18,6 +18,9 @@ PREVIEW_CHARS = 8192
 MAX_SQLITE_VALUE_BYTES = 64 * 1024**2
 MAX_LOTS = 64
 QUERY_SECONDS = 5
+SEARCH_MAX_ROWS = 2000
+SEARCH_MAX_INPUT_BYTES = 16 * 1024**2
+SEARCH_DEADLINE_MARGIN = 0.25
 STATES = frozenset({"importando", "carregado", "movendo", "movido"})
 SCHEMA = {
     "configuracao": {"chave": ("TEXT", 1), "valor": ("TEXT", 0)},
@@ -96,10 +99,12 @@ class AcervoBrowser:
             raise AcervoBrowserUnavailable() from None
 
     @contextmanager
-    def _connection(self):
+    def _connection(self, *, budget=None):
         database, before = self._guard()
         connection = None
         deadline = time.monotonic() + QUERY_SECONDS
+        if budget is not None:
+            budget["deadline"] = deadline
         try:
             connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True,
                                          isolation_level=None, timeout=1)
@@ -187,10 +192,15 @@ class AcervoBrowser:
                       "next_after_id": entries[limit - 1]["id"] if len(entries) > limit else None}
         return result
 
-    def records(self, source_id, after_id=0, limit=25):
+    def records(self, source_id, after_id=0, limit=25, q=""):
         _integer(source_id, 1)
         _integer(after_id)
         _integer(limit, 1, 50)
+        if not isinstance(q, str) or len(q) > 256 or "\0" in q:
+            raise ValueError("Pesquisa de registros invalida.")
+        q = q.strip()
+        if q:
+            return self._search_records(source_id, after_id, limit, q)
         with self._connection() as (connection, _settings):
             source = connection.execute("SELECT " + SOURCE_COLUMNS + " FROM fontes WHERE id=?", (source_id,)).fetchone()
             if source is None:
@@ -242,4 +252,91 @@ class AcervoBrowser:
             result = {"source": source, "records": entries[:limit], "has_more": extra or limited,
                       "next_after_id": entries[limit - 1]["id"] if extra else position if limited else None,
                       "scan_limited": limited}
+        return result
+
+    def _search_records(self, source_id, after_id, limit, q):
+        """Search a bounded window of the full stored JSON text, not its preview.
+
+        This is literal casefolded text matching, including JSON keys and syntax.
+        Binary attachments and record metadata are not decoded or searched.
+        Every examined committed ID advances the cursor, including nonmatches.
+        """
+        budget = {}
+        with self._connection(budget=budget) as (connection, _settings):
+            source = connection.execute("SELECT " + SOURCE_COLUMNS + " FROM fontes WHERE id=?", (source_id,)).fetchone()
+            if source is None:
+                raise AcervoSourceNotFound("Fonte nao encontrada.")
+            source = _source(source)
+            lots = connection.execute("SELECT primeiro_id,ultimo_id,linhas FROM lotes "
+                                      "WHERE fonte_id=? AND ultimo_id>? ORDER BY primeiro_id,id LIMIT ?",
+                                      (source_id, after_id, MAX_LOTS + 1)).fetchall()
+            if not lots and source["rows"] and after_id == 0:
+                raise AcervoBrowserUnavailable("missing_ledger")
+            needle = q.casefold()
+            entries, position, previous_end = [], after_id, 0
+            scanned_rows, input_bytes = 0, 0
+            has_more = scan_limited = False
+            stopped = False
+            for index, lot in enumerate(lots[:MAX_LOTS]):
+                start, end, count = lot
+                if (any(type(value) is not int or not 0 < value <= MAX_ID for value in lot)
+                        or start > end or count != end - start + 1 or start <= previous_end):
+                    raise AcervoBrowserUnavailable("invalid_ledger")
+                previous_end = end
+                first_expected = max(start, after_id + 1)
+                expected_rows = min(end - first_expected + 1, SEARCH_MAX_ROWS - scanned_rows)
+                if expected_rows <= 0:
+                    has_more = scan_limited = stopped = True
+                    break
+                query = connection.execute(
+                    "SELECT id,fonte_id,ordem,substr(tabela_origem,1,256) AS tabela_origem,"
+                    "substr(tipo,1,256) AS tipo,dados AS full_data,"
+                    "COALESCE(length(conteudo),0) AS binary_bytes FROM registros "
+                    "WHERE id>=? AND id<=? ORDER BY id LIMIT ?", (first_expected, end, expected_rows))
+                lot_rows = 0
+                try:
+                    while lot_rows < expected_rows:
+                        if time.monotonic() >= budget["deadline"] - SEARCH_DEADLINE_MARGIN:
+                            if scanned_rows == 0:
+                                raise AcervoBrowserTimeout()
+                            has_more = scan_limited = stopped = True
+                            break
+                        row = query.fetchone()
+                        if row is None:
+                            raise AcervoBrowserUnavailable("missing_records")
+                        data = row["full_data"]
+                        if (row["fonte_id"] != source_id or type(row["id"]) is not int
+                                or row["id"] != first_expected + lot_rows
+                                or type(row["ordem"]) is not int or not 0 < row["ordem"] <= MAX_ID
+                                or type(row["binary_bytes"]) is not int or row["binary_bytes"] < 0
+                                or not isinstance(row["tabela_origem"], str) or not isinstance(row["tipo"], str)
+                                or data is not None and not isinstance(data, str)):
+                            raise AcervoBrowserUnavailable("invalid_record")
+                        lot_rows += 1
+                        scanned_rows += 1
+                        position = row["id"]
+                        input_bytes += len(data.encode("utf-8")) if data is not None else 0
+                        if data is not None and needle in data.casefold():
+                            entries.append({"id": row["id"], "source_id": source_id, "ordinal": row["ordem"],
+                                            "table": row["tabela_origem"], "type": row["tipo"],
+                                            "data_preview": data[:PREVIEW_CHARS],
+                                            "text_truncated": len(data) > PREVIEW_CHARS,
+                                            "binary_bytes": row["binary_bytes"]})
+                        remaining = position < end or index + 1 < len(lots)
+                        if len(entries) >= limit:
+                            has_more, stopped = remaining, True
+                            break
+                        if scanned_rows >= SEARCH_MAX_ROWS or input_bytes >= SEARCH_MAX_INPUT_BYTES:
+                            has_more = scan_limited = remaining
+                            stopped = True
+                            break
+                finally:
+                    query.close()
+                if stopped:
+                    break
+            if not stopped and len(lots) > MAX_LOTS:
+                has_more = scan_limited = True
+            result = {"source": source, "records": entries, "has_more": has_more,
+                      "next_after_id": position if has_more else None, "scan_limited": scan_limited,
+                      "scanned_rows": scanned_rows, "query": q}
         return result

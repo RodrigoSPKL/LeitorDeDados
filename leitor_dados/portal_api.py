@@ -73,6 +73,7 @@ class AcervoSourcesBody(BaseModel):
 class AcervoRecordsBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_id: Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
+    q: Annotated[StrictStr, Field(max_length=256)] = ""
     after_id: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)] = 0
     limit: Annotated[int, Field(strict=True, ge=1, le=50)] = 25
 
@@ -309,7 +310,10 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
     def acervo_records(body: AcervoRecordsBody, acervo=Depends(authenticated_acervo)):
         with query_slot():
             try:
-                return acervo.records(body.source_id, after_id=body.after_id, limit=body.limit)
+                options = {"after_id": body.after_id, "limit": body.limit}
+                if body.q:
+                    options["q"] = body.q
+                return acervo.records(body.source_id, **options)
             except Exception as error:
                 raise _acervo_failure(error) from None
 
