@@ -33,19 +33,27 @@ def prepare_key(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Abrir a interface de pesquisa e exportação da base unificada.")
-    parser.add_argument("--database", required=True, type=Path)
+    parser.add_argument("--database", type=Path, help="Base unificada da pesquisa de pessoas.")
     parser.add_argument("--index", type=Path)
+    parser.add_argument("--acervo-database", type=Path, help="SQLite do acervo para análise por fonte_id; somente leitura.")
+    parser.add_argument("--acervo-only", action="store_true", help="Abrir somente a análise por fontes, sem índice de pessoas.")
     parser.add_argument("--key-file", type=Path, default=Path.home() / ".config" / "leitor-dados" / "portal.key")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("A porta precisa estar entre 1 e 65535.")
+    if not args.database and not args.acervo_database:
+        parser.error("Informe --database ou --acervo-database.")
+    if args.acervo_only and not args.acervo_database:
+        parser.error("--acervo-only exige --acervo-database.")
     try:
         key = prepare_key(args.key_file)
         import uvicorn
         from leitor_dados.portal_api import create_portal_app
-        app = create_portal_app(args.database, args.index, api_key=key)
+        app = create_portal_app(args.database, args.index, api_key=key,
+                                acervo_database=args.acervo_database,
+                                search_enabled=bool(args.database) and not args.acervo_only)
         print(f"Interface: http://{args.host}:{args.port}", flush=True)
         print(f"Chave de acesso guardada em: {args.key_file}", flush=True)
         uvicorn.run(app, host=args.host, port=args.port, access_log=False, proxy_headers=False, log_level="warning")

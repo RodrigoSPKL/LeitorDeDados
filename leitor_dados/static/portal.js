@@ -5,6 +5,7 @@
   const fields = ['documento', 'nome', 'telefone', 'cep', 'uf', 'cidade', 'bairro', 'endereco'];
   const labels = {q: 'Pesquisa', documento: 'Documento', nome: 'Nome', telefone: 'Telefone', cep: 'CEP', uf: 'Estado', cidade: 'Cidade', bairro: 'Bairro', endereco: 'Endereço'};
   const numberFormat = new Intl.NumberFormat('pt-BR');
+  const extensionListeners = {session: [], status: []};
   const state = {filters: null, people: [], history: [null], page: 0, next: null, controller: null, generation: 0, signedIn: false, pending: null, status: null, exportController: null, detailController: null, loginController: null};
 
   function node(tag, className, text) {
@@ -21,9 +22,17 @@
   }
 
   function setSignedIn(value) {
+    const changed = state.signedIn !== value;
     state.signedIn = value;
     $('session-label').textContent = value ? 'Sair' : 'Entrar';
     $('session-button').setAttribute('aria-label', value ? 'Sair do Acervo' : 'Entrar no Acervo');
+    if (changed) extensionListeners.session.forEach((listener) => listener(value));
+  }
+
+  function focusPrimaryInput() {
+    const archiveActive = $('people-view') && $('people-view').hidden;
+    const target = archiveActive ? (state.signedIn ? 'acervo-source-query' : 'acervo-login-button') : 'query';
+    $(target).focus();
   }
 
   function closeDialog(id) {
@@ -276,7 +285,7 @@
     showNotice('');
     setLoading(false);
     updateFilterCount();
-    $('query').focus();
+    focusPrimaryInput();
   }
 
   const fieldLabels = {tipo_pessoa: 'Tipo de pessoa', documento: 'Documento', ddd: 'DDD', telefone: 'Telefone', fone_nota: 'Nota do telefone', classificacao: 'Classificação', dtatualizacao: 'Atualização na fonte', bloqueio: 'Bloqueio na fonte', blacklist: 'Sinalização na fonte', cpfvalido: 'Validação na fonte', whatsapp: 'WhatsApp na fonte', cep: 'CEP', uf: 'Estado', cidade: 'Cidade', bairro: 'Bairro', endereco: 'Endereço', latitude: 'Latitude', longitude: 'Longitude', valor: 'Valor informado', municipio: 'Município', nome: 'Nome', arquivo_origem: 'Arquivo de origem'};
@@ -437,6 +446,7 @@
       $('service-state').className = 'service-state ' + (ready ? 'ready' : 'unavailable');
       const count = Number(status.indexed_documents);
       $('service-label').textContent = ready ? 'Base disponível' + (Number.isFinite(count) && count > 0 ? ' · ' + numberFormat.format(count) + ' documentos' : '') : status.state === 'indexing' ? 'Preparando a pesquisa' : 'Base indisponível no momento';
+      extensionListeners.status.forEach((listener) => listener(status));
       if (status.state === 'indexing') setTimeout(refreshStatus, 15000);
     } catch (error) {
       $('service-state').className = 'service-state unavailable';
@@ -492,7 +502,7 @@
       state.loginController = null;
       closeDialog('login-dialog');
       if (pending) pending();
-      else $('query').focus();
+      else focusPrimaryInput();
     } catch (error) {
       if (error.name === 'AbortError') return;
       $('login-error').textContent = error.status === 401 || error.status === 403 ? 'Essa chave não foi reconhecida. Confira e tente novamente.' : error.message || 'Não foi possível entrar. Tente novamente.';
@@ -512,6 +522,12 @@
   $('export-form').addEventListener('submit', (event) => { event.preventDefault(); exportResults(); });
 
   const tip = $('search-tip');
+  globalThis.LeitorPortal = {
+    request, post, requireLogin,
+    isSignedIn: () => state.signedIn,
+    onStatus(listener) { extensionListeners.status.push(listener); if (state.status) listener(state.status); },
+    onSession(listener) { extensionListeners.session.push(listener); },
+  };
   tip.textContent = 'Use partes do nome ou abreviações: av, qd, cj, st.';
   refreshStatus();
 })();

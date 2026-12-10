@@ -8,6 +8,7 @@
   <title>Acervo — encontre conexões</title>
   <link rel="stylesheet" href="/portal.css">
   <script src="/portal.js" defer></script>
+  <script src="/acervo.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#pesquisa">Ir para a pesquisa</a>
@@ -17,12 +18,17 @@
         <svg width="29" height="29" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="3" y="3" width="11" height="11" rx="4" fill="currentColor"/><rect x="18" y="3" width="11" height="11" rx="4" fill="currentColor" opacity=".38"/><rect x="3" y="18" width="11" height="11" rx="4" fill="currentColor" opacity=".38"/><rect x="18" y="18" width="11" height="11" rx="4" fill="currentColor"/></svg>
         <span>Acervo</span>
       </a>
-      <div class="navigation-center"><a href="#pesquisa" aria-current="page">Pesquisar</a><button id="about-button" class="nav-link" type="button">Sobre a busca</button></div>
+      <div class="navigation-center"><a id="people-nav-link" href="#pesquisa">Pesquisar</a><button id="about-button" class="nav-link" type="button">Sobre a busca</button></div>
       <button id="session-button" class="session-button" type="button"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span id="session-label">Entrar</span></button>
     </nav>
   </header>
 
   <main class="shell" id="main-content">
+    <div id="view-switcher" class="view-switcher" role="tablist" aria-label="Modo de consulta" hidden>
+      <button id="people-tab" type="button" role="tab" aria-selected="true" aria-controls="people-view">Pesquisar pessoas</button>
+      <button id="acervo-tab" type="button" role="tab" aria-selected="false" aria-controls="acervo-view">Analisar fontes</button>
+    </div>
+    <div id="people-view" role="tabpanel" aria-labelledby="people-tab">
     <section class="hero" aria-labelledby="hero-title">
       <p class="eyebrow">INFORMAÇÃO QUE FAZ SENTIDO</p>
       <h1 id="hero-title">Encontre conexões.<br><span>Veja o todo.</span></h1>
@@ -77,6 +83,35 @@
       <div id="empty-state" class="empty-state" hidden><div class="empty-symbol" aria-hidden="true">⌕</div><h2>Nenhuma correspondência por aqui.</h2><p>Tente menos filtros ou uma parte menor do nome ou do endereço.</p><button id="adjust-filters" type="button" class="button secondary">Ajustar pesquisa</button></div>
       <div id="results-list" class="results-list"></div>
       <div id="pagination" class="pagination" hidden><button id="previous-button" class="button secondary" type="button">Anterior</button><span id="page-label">Página 1</span><button id="next-button" class="button secondary" type="button">Próxima página</button></div>
+    </section>
+    </div>
+    <section id="acervo-view" class="acervo-view" role="tabpanel" aria-labelledby="acervo-tab" hidden>
+      <header class="acervo-heading"><div><p class="eyebrow">CONHEÇA AS ORIGENS</p><h1>Cada fonte.<br><span>Um novo contexto.</span></h1><p>Escolha um arquivo para explorar seus registros, campo a campo.</p></div><span class="readonly-badge">Somente leitura</span></header>
+      <div class="acervo-stats"><div><span id="acervo-total-records">—</span><p>Registros contabilizados</p></div><div><span id="acervo-total-sources">—</span><p>Fontes no acervo</p></div><p>Os totais vêm do controle da importação. Não representam pessoas únicas ou registros integralmente conferidos.</p></div>
+      <p id="acervo-integrity" class="acervo-integrity" hidden>A integridade deste banco não foi confirmada. Alguns trechos podem estar indisponíveis; você pode escolher outra fonte ou começar depois de um ID.</p>
+      <p id="acervo-notice" class="notice" role="alert" hidden></p>
+      <div id="acervo-login" class="acervo-welcome"><h2>Seu acervo, por dentro.</h2><p>Entre com a mesma chave de acesso para explorar os arquivos e seus registros.</p><button id="acervo-login-button" class="button primary" type="button">Entrar e analisar fontes</button></div>
+      <div id="acervo-browser" class="acervo-browser" hidden>
+        <aside class="source-sidebar" aria-labelledby="source-list-title">
+          <div class="source-sidebar-heading"><h2 id="source-list-title">Fontes</h2><span class="subtle-label">Arquivo de origem</span></div>
+          <form id="acervo-source-search" autocomplete="off"><label for="acervo-source-query" class="sr-only">Buscar fonte por nome ou fonte_id</label><div class="source-search-box"><input id="acervo-source-query" type="search" maxlength="128" placeholder="Nome ou fonte_id" spellcheck="false"><button class="button secondary" id="acervo-source-submit" type="submit">Buscar</button></div></form>
+          <form id="acervo-source-open" class="source-open" autocomplete="off"><label for="acervo-source-id">Abrir fonte_id<input id="acervo-source-id" type="text" inputmode="numeric" maxlength="16" placeholder="Ex.: 12" spellcheck="false"></label><button class="button secondary" type="submit">Abrir</button></form>
+          <p id="acervo-sources-loading" class="progress-label" role="status" hidden>Carregando fontes…</p><p id="acervo-sources-empty" class="source-empty" hidden>Nenhuma fonte corresponde ao filtro.</p>
+          <div id="acervo-source-list" class="source-list" aria-label="Arquivos de origem"></div>
+          <div id="acervo-sources-pagination" class="source-pagination" hidden><button id="acervo-sources-previous" class="text-button" type="button">Anteriores</button><span id="acervo-sources-page">Página 1</span><button id="acervo-sources-next" class="text-button" type="button">Próximas</button></div>
+        </aside>
+        <div class="source-workspace">
+          <header class="source-overview"><p class="eyebrow" id="acervo-source-label">EXPLORE UMA FONTE</p><h2 id="acervo-source-title">Escolha um arquivo ao lado.</h2><p id="acervo-source-meta">A prévia preserva os campos de cada fonte, inclusive registros repetidos.</p></header>
+          <form id="acervo-jump-form" class="acervo-jump" autocomplete="off" hidden><label for="acervo-after-id">Começar depois do ID<input id="acervo-after-id" type="text" inputmode="numeric" maxlength="16" value="0" spellcheck="false"></label><button class="button secondary" type="submit">Ir para o trecho</button><button id="acervo-first-page" class="text-button" type="button">Voltar ao início</button></form>
+          <p id="acervo-records-notice" class="notice" role="alert" hidden></p><button id="acervo-records-retry" class="text-button retry-records" type="button" hidden>Tentar este trecho novamente</button>
+          <p id="acervo-records-loading" class="progress-label" role="status" hidden>Lendo os registros desta fonte…</p>
+          <div id="acervo-records-empty" class="acervo-records-empty"><span aria-hidden="true">⌕</span><h3>Uma visão de cada arquivo.</h3><p>Selecione uma fonte ou informe seu fonte_id para começar.</p></div>
+          <div id="acervo-record-list" class="acervo-record-list"></div>
+          <div id="acervo-records-pagination" class="pagination" hidden><button id="acervo-records-previous" class="button secondary" type="button">Anterior</button><span id="acervo-records-page">Página 1</span><button id="acervo-records-next" class="button secondary" type="button">Próximo trecho</button></div>
+          <p id="acervo-records-summary" class="acervo-records-summary"></p>
+        </div>
+      </div>
+      <p id="acervo-live-status" class="sr-only" role="status" aria-live="polite"></p>
     </section>
   </main>
 

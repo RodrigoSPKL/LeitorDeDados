@@ -7,6 +7,41 @@ O portal usa dois arquivos no HD:
 - `DF_Unificada.sqlite`: a base final já criada, preservada e aberta somente para leitura.
 - `DF_Pesquisa.sqlite`: um índice separado para localizar as pessoas e seus registros sem varrer a tabela inteira em cada pesquisa.
 
+## Analisar o acervo por fonte_id
+
+A aba **Analisar fontes** abre os bancos produzidos por `importar_acervo.py`, com as tabelas `fontes`, `lotes` e `registros`. É independente da pesquisa agrupada por documento: não exige construir um índice de pessoas nem reler centenas de milhões de registros antes de abrir a tela.
+
+Para abrir somente essa visão, execute no Linux:
+
+```bash
+PROJETO="$HOME/LeitorDeDados-linux"
+
+git -C "$PROJETO" pull --ff-only &&
+"$PROJETO/.venv-acervo-31216/bin/python" -m pip install -r "$PROJETO/requirements-portal.txt" &&
+"$PROJETO/.venv-acervo-31216/bin/python" "$PROJETO/scripts/servir_portal.py" \
+  --acervo-database "/run/media/rodrigo/12TB/Personas-reconstruida/Personas.sqlite" \
+  --acervo-only \
+  --port 8080
+```
+
+O serviço abre em **http://127.0.0.1:8080/** no próprio Linux. A chave de acesso permanece no arquivo privado `$HOME/.config/leitor-dados/portal.key`; o servidor informa seu caminho. Use `cat "$HOME/.config/leitor-dados/portal.key"` no Linux para entrar na tela. A chave não é gravada no navegador. Para manter o servidor após sair do SSH, execute-o na sessão `tmux` descrita abaixo. Se já houver um portal nessa porta, encerre o servidor anterior no terminal dele e inicie o comando atualizado.
+
+Para manter também a pesquisa e as exportações de pessoas, use o comando anterior de `servir_portal.py` com `--database` e `--index`, acrescente `--acervo-database CAMINHO` e omita `--acervo-only`. A configuração equivalente da aplicação é `PORTAL_ACERVO_DATABASE`. Todos os endpoints da análise exigem a mesma sessão autenticada do portal; a resposta pública de status informa somente se essa visão está configurada.
+
+Na tela, procure a fonte pelo nome do arquivo ou pelo ID, selecione-a e navegue pelas páginas de registros. O campo de ID inicial permite tentar um trecho posterior quando uma página estiver indisponível. Cada registro mostra ID, ordem na fonte, tabela de origem, tipo e uma prévia dos campos ou texto. A prévia tem limite de 8.192 caracteres; anexos binários mostram apenas o tamanho, sem carregar ou executar seu conteúdo. Arquivos, SQL e HTML armazenados são exibidos como texto.
+
+O total e as contagens por fonte vêm dos controles da importação. Incluem repetições, linhas de texto e blocos binários; não são contagens de pessoas nem garantia de que todas as páginas continuam legíveis. A visão aceita bancos que não passaram na verificação global para permitir analisar as partes acessíveis, com aviso explícito. Erros de leitura são mostrados sem imprimir SQL, conteúdo privado do erro ou caminhos completos do servidor. Não repara, recupera, altera ou elimina dados.
+
+A paginação usa os intervalos de IDs em `lotes` e a chave primária de `registros`, sem `OFFSET`, `COUNT(*)` da tabela de registros ou criação de índice no banco. Cada página tem no máximo 50 registros e lê até 64 intervalos. O limite de tempo da consulta é cooperativo; não interrompe uma espera do sistema operacional por disco. Uma página com orçamento de intervalos esgotado oferece continuação, sem anunciar que os registros acabaram. O arquivo deve estar estático, fechado para escrita e sem journal/WAL/SHM: se mudar entre páginas, o servidor recusa novas leituras até ser reiniciado com o arquivo correto.
+
+Para acessar a partir do Windows, abra o túnel em outro PowerShell, usando o IP atual do Linux:
+
+```powershell
+ssh -a -x -o ControlPath=none -o ExitOnForwardFailure=yes -N -L 127.0.0.1:18080:127.0.0.1:8080 rodrigo@192.168.15.16
+```
+
+Deixe esse terminal aberto e acesse **http://127.0.0.1:18080/** no Windows. O comando usa encaminhamento local explícito; `ClearAllForwardings=yes` impediria esse túnel. Os registros continuam no Linux.
+
 ## 1. Atualizar e instalar
 
 Execute no Linux:

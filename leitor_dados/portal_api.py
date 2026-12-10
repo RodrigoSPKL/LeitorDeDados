@@ -63,6 +63,20 @@ class LoginBody(BaseModel):
     api_key: Annotated[StrictStr, Field(min_length=1, max_length=512)]
 
 
+class AcervoSourcesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    q: Annotated[StrictStr, Field(max_length=128)] = ""
+    after_id: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)] = 0
+    limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 50
+
+
+class AcervoRecordsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_id: Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)]
+    after_id: Annotated[int, Field(strict=True, ge=0, le=2**53 - 1)] = 0
+    limit: Annotated[int, Field(strict=True, ge=1, le=50)] = 25
+
+
 class PortalBodyLimit(SearchBodyLimit):
     async def __call__(self, scope, receive, send):
         # Reuse the bounded receive implementation without changing its legacy API.
@@ -91,17 +105,39 @@ def _failure(error):
     return HTTPException(503, "Não foi possível concluir a consulta. Confira o índice e tente novamente.")
 
 
-def create_portal_app(database=None, index=None, api_key=None, *, store=None, secure_cookie=None):
+def _acervo_failure(error):
+    name = type(error).__name__
+    if name == "AcervoSourceNotFound":
+        return HTTPException(404, "Fonte não encontrada neste acervo.")
+    if name == "AcervoBrowserTimeout":
+        return HTTPException(503, "A leitura demorou além do limite. Tente outra fonte ou um ID posterior.")
+    if name == "AcervoBrowserUnavailable" or isinstance(error, (OSError, sqlite3.Error)):
+        return HTTPException(503, "Não foi possível ler este trecho do acervo. Tente outra fonte ou um ID posterior.")
+    if isinstance(error, ValueError):
+        return HTTPException(400, "Confira a fonte, o ID inicial e o limite da página.")
+    return HTTPException(503, "Não foi possível consultar o acervo neste momento.")
+
+
+def create_portal_app(database=None, index=None, api_key=None, *, store=None, secure_cookie=None,
+                      acervo_database=None, acervo_store=None, search_enabled=True):
     """Serve the actual local database; never falls back to fictitious records."""
     database = Path(database or os.environ.get("PORTAL_DATABASE", "DF_Unificada.sqlite"))
     index = Path(index or os.environ.get("PORTAL_INDEX", str(database.with_name("DF_Pesquisa.sqlite"))))
+    acervo_database = acervo_database or os.environ.get("PORTAL_ACERVO_DATABASE")
     sessions, failures = {}, defaultdict(deque)
     state_lock, query_slots, export_slots = Lock(), BoundedSemaphore(4), BoundedSemaphore(1)
 
     @asynccontextmanager
     async def lifespan(app):
         app.state.api_key = _secret(api_key, "PORTAL_KEY", 24)
-        app.state.search = store or PortalSearch(index, database)
+        app.state.search = (store if store is not None else PortalSearch(index, database)) if search_enabled else None
+        if acervo_store is not None:
+            app.state.acervo = acervo_store
+        elif acervo_database:
+            from .acervo_browser import AcervoBrowser
+            app.state.acervo = AcervoBrowser(acervo_database)
+        else:
+            app.state.acervo = None
         try:
             yield
         finally:
@@ -110,6 +146,7 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
                 failures.clear()
             app.state.api_key = ""
             app.state.search = None
+            app.state.acervo = None
 
     app = FastAPI(title="Leitor · Pesquisa", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(PortalBodyLimit)
@@ -149,7 +186,16 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
     def authenticated(request: Request):
         if not valid_session(request):
             raise HTTPException(401, "Entre com sua chave de acesso para pesquisar.")
+        if request.app.state.search is None:
+            raise HTTPException(503, "A pesquisa de pessoas não está configurada neste servidor. Use Analisar fontes.")
         return request.app.state.search
+
+    def authenticated_acervo(request: Request):
+        if not valid_session(request):
+            raise HTTPException(401, "Entre com sua chave de acesso para analisar as fontes.")
+        if request.app.state.acervo is None:
+            raise HTTPException(503, "O acervo por fonte ainda não está configurado neste servidor.")
+        return request.app.state.acervo
 
     @contextmanager
     def query_slot(export=False):
@@ -173,6 +219,10 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
     def javascript():
         return Response((STATIC / "portal.js").read_text(encoding="utf-8"), media_type="text/javascript")
 
+    @app.get("/acervo.js")
+    def acervo_javascript():
+        return Response((STATIC / "acervo.js").read_text(encoding="utf-8"), media_type="text/javascript")
+
     @app.get("/health/live")
     def live():
         return {"status": "alive"}
@@ -181,11 +231,12 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
     def status(request: Request):
         authorized = valid_session(request)
         try:
-            result = dict(request.app.state.search.status())
+            result = dict(request.app.state.search.status()) if request.app.state.search is not None else {"state": "disabled"}
         except (ValueError, OSError, sqlite3.Error):
             result = {"state": "invalid"}
         if not authorized:
             result = {"state": result.get("state", "missing")}
+        result["acervo"] = {"configured": request.app.state.acervo is not None}
         result["auth_required"] = not authorized
         return result
 
@@ -237,6 +288,30 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
                 return database.search(body.filters.model_dump(), limit=body.limit, cursor=body.cursor)
             except Exception as error:
                 raise _failure(error) from None
+
+    @app.get("/api/portal/acervo/status")
+    def acervo_status(acervo=Depends(authenticated_acervo)):
+        with query_slot():
+            try:
+                return acervo.status()
+            except Exception as error:
+                raise _acervo_failure(error) from None
+
+    @app.post("/api/portal/acervo/sources")
+    def acervo_sources(body: AcervoSourcesBody, acervo=Depends(authenticated_acervo)):
+        with query_slot():
+            try:
+                return acervo.sources(q=body.q, after_id=body.after_id, limit=body.limit)
+            except Exception as error:
+                raise _acervo_failure(error) from None
+
+    @app.post("/api/portal/acervo/records")
+    def acervo_records(body: AcervoRecordsBody, acervo=Depends(authenticated_acervo)):
+        with query_slot():
+            try:
+                return acervo.records(body.source_id, after_id=body.after_id, limit=body.limit)
+            except Exception as error:
+                raise _acervo_failure(error) from None
 
     @app.post("/api/portal/person")
     def person(body: PersonBody, database=Depends(authenticated)):

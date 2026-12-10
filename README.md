@@ -39,6 +39,8 @@ Para transformar CSV, TXT com texto livre por linha, planilhas XLSX e bancos SQL
 
 Para reunir CSV/TXT, DBF, Access, Excel, SQLite e os demais arquivos em **um banco por ID, preservando todas as repetições**, use o [importador do acervo](docs/importar-acervo.md). Ele confirma lotes com checkpoint, conserva textos e anexos binários e move as fontes completas para uma pasta `SALVOS` após conferir o banco. Compactados pendentes e fontes com erro continuam preservados na origem.
 
+Para analisar esse acervo na interface existente, use a aba **Analisar fontes** do [portal](docs/portal-consulta.md#analisar-o-acervo-por-fonte_id). Selecione um `fonte_id`, veja o arquivo de origem e navegue pelos registros com paginação por ID. Essa visão consulta o SQLite diretamente, somente em leitura, sem preparar um índice ou contar novamente a tabela inteira. Trechos ilegíveis geram uma mensagem de indisponibilidade; abrir uma página não certifica a integridade do banco.
+
 Para apenas descompactar RARs e mover os compactados concluídos para `backup`, sem importar para o banco, usar o [script de extração e backup](docs/descompactar-rars.md). Ele também trata os conjuntos multipartes identificados pelo descompactador.
 
 Para extrair ZIP, RAR, 7z e TAR recursivamente, guardar os compactados em `backup` e reunir os arquivos finais na raiz da pasta, use a [extração com organização da raiz](docs/extrair-achatar.md). Ela trata compactados aninhados e conflitos de nomes, sem sobrescrever os arquivos existentes.
