@@ -74,8 +74,10 @@ SOURCE_COLUMNS = ("id,substr(caminho,1,4096) AS caminho,substr(formato,1,32) AS 
 
 
 class AcervoBrowser:
-    def __init__(self, database):
+    def __init__(self, database, *, search_index=None):
         self.database = Path(database).absolute()
+        self.search_index = Path(search_index).absolute() if search_index is not None else None
+        self._index_reader = None
         self._pinned = None
         self._pin_lock = Lock()
         self._plan_lock = Lock()
@@ -106,10 +108,10 @@ class AcervoBrowser:
             raise AcervoBrowserUnavailable() from None
 
     @contextmanager
-    def _connection(self, *, budget=None):
+    def _connection(self, *, budget=None, query_seconds=None):
         database, before = self._guard()
         connection = None
-        deadline = time.monotonic() + QUERY_SECONDS
+        deadline = time.monotonic() + (QUERY_SECONDS if query_seconds is None else query_seconds)
         if budget is not None:
             budget["deadline"] = deadline
         try:
@@ -175,6 +177,8 @@ class AcervoBrowser:
                             and generation == settings.get("verificada"))
                 result = {"state": "available", "total_records": total_records, "total_sources": total_sources,
                           "verification": "recorded" if recorded else "unconfirmed"}
+            if self.search_index is not None:
+                result["search_index"] = self._search_reader().status()
             return result
         except AcervoBrowserUnavailable as error:
             return {"state": "missing" if error.reason == "missing" else "unavailable"}
@@ -217,7 +221,30 @@ class AcervoBrowser:
     def global_search(self, q, after_id=0, limit=25):
         _integer(after_id)
         _integer(limit, 1, 50)
-        return self._scan(None, after_id, limit, self._query_text(q, required=True))
+        query = self._query_text(q, required=True)
+        if self.search_index is not None:
+            return self._search_reader().search(query, after_id=after_id, limit=limit)
+        return self._scan(None, after_id, limit, query)
+
+    def _search_reader(self):
+        if self._index_reader is None:
+            from .acervo_search_index import AcervoSearchIndex
+            self._index_reader = AcervoSearchIndex(self.database, self.search_index, browser=self)
+        return self._index_reader
+
+    def index_batch(self, after_id=0, limit=20000, batch_mib=16, seconds=60):
+        """Full visible text for a separate resumable index, never an API page.
+
+        The source snapshot closes before the caller writes its index batch.
+        Known corrupt lot remainders retain the same explicit gap reporting.
+        """
+        _integer(after_id)
+        _integer(limit, 1, 200000)
+        _integer(batch_mib, 1, 256)
+        _integer(seconds, 1, 300)
+        return self._scan(None, after_id, limit, "", index_build=True,
+                          row_limit=limit, byte_limit=batch_mib * 1024**2,
+                          query_seconds=seconds)
 
     @staticmethod
     def _lot(row, *, previous_end=0, global_scan=False):
@@ -299,7 +326,8 @@ class AcervoBrowser:
         code = getattr(error, "sqlite_errorcode", None)
         return type(code) is int and code & 0xff == sqlite3.SQLITE_CORRUPT
 
-    def _scan(self, source_id, after_id, limit, q):
+    def _scan(self, source_id, after_id, limit, q, *, index_build=False,
+              row_limit=None, byte_limit=None, query_seconds=None):
         """Read bounded committed ranges, filtering hidden rows before matching.
 
         Global search may skip only a known committed lot's unreadable remainder
@@ -308,9 +336,10 @@ class AcervoBrowser:
         identity, timeout and I/O failures are never treated as skippable gaps.
         """
         global_scan = source_id is None
-        row_budget = GLOBAL_SEARCH_MAX_ROWS if global_scan else SEARCH_MAX_ROWS
+        row_budget = row_limit if row_limit is not None else (GLOBAL_SEARCH_MAX_ROWS if global_scan else SEARCH_MAX_ROWS)
+        input_budget = SEARCH_MAX_INPUT_BYTES if byte_limit is None else byte_limit
         budget = {}
-        with self._connection(budget=budget) as (connection, _settings):
+        with self._connection(budget=budget, query_seconds=query_seconds) as (connection, _settings):
             source = None if global_scan else self._source_by_id(connection, source_id)
             if global_scan:
                 lots, total_records, upper_id = self._global_lots(connection, after_id)
@@ -377,24 +406,29 @@ class AcervoBrowser:
                         if hidden is not None:
                             skipped_rows += 1
                         elif not q or data is not None and needle in data.casefold():
-                            record = {"id": row["id"], "source_id": owner, "ordinal": row["ordem"],
-                                      "table": row["tabela_origem"], "type": row["tipo"],
-                                      "data_preview": data[:PREVIEW_CHARS] if data is not None else None,
-                                      "text_truncated": data is not None and len(data) > PREVIEW_CHARS,
-                                      "binary_bytes": row["binary_bytes"]}
-                            if global_scan:
-                                record["source"] = owners[owner]
+                            if index_build:
+                                record = {"id": row["id"], "source_id": owner, "data": data}
+                            else:
+                                record = {"id": row["id"], "source_id": owner, "ordinal": row["ordem"],
+                                          "table": row["tabela_origem"], "type": row["tipo"],
+                                          "data_preview": data[:PREVIEW_CHARS] if data is not None else None,
+                                          "text_truncated": data is not None and len(data) > PREVIEW_CHARS,
+                                          "binary_bytes": row["binary_bytes"]}
+                                if global_scan:
+                                    record["source"] = owners[owner]
                             entries.append(record)
                         remaining = position < end or index + 1 < len(lots)
                         if len(entries) >= limit:
                             has_more, stopped = remaining, True
                             break
-                        if scanned_rows >= row_budget or input_bytes >= SEARCH_MAX_INPUT_BYTES:
+                        if scanned_rows >= row_budget or input_bytes >= input_budget:
                             has_more = scan_limited = remaining
                             stopped = True
                             break
-                except sqlite3.Error as error:
-                    if not global_scan or not self._corrupt_error(error):
+                except (sqlite3.Error, AcervoBrowserUnavailable) as error:
+                    invalid_source_row = (index_build and isinstance(error, AcervoBrowserUnavailable)
+                                          and error.reason in {"missing_records", "invalid_record"})
+                    if not global_scan or not (self._corrupt_error(error) or invalid_source_row):
                         raise
                     corrupt = True
                     skipped_ranges.append({"from_id": max(first_expected, position + 1),

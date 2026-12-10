@@ -122,6 +122,10 @@ def _failure(error):
 
 def _acervo_failure(error):
     name = type(error).__name__
+    if name == "AcervoIndexUnavailable":
+        return HTTPException(503, "O índice de busca do acervo não está disponível. Execute scripts/indexar_acervo.py no Linux; a varredura lenta não será iniciada.")
+    if name == "AcervoIndexQueryError":
+        return HTTPException(400, "Use pelo menos três caracteres e até 256 na busca indexada. O termo é pesquisado literalmente.")
     if name == "AcervoSourceNotFound":
         return HTTPException(404, "Fonte não encontrada neste acervo.")
     if name == "AcervoBrowserTimeout":
@@ -134,11 +138,15 @@ def _acervo_failure(error):
 
 
 def create_portal_app(database=None, index=None, api_key=None, *, store=None, secure_cookie=None,
-                      acervo_database=None, acervo_store=None, search_enabled=True):
+                      acervo_database=None, acervo_store=None, search_enabled=True,
+                      acervo_index=None, acervo_scan=False):
     """Serve the actual local database; never falls back to fictitious records."""
     database = Path(database or os.environ.get("PORTAL_DATABASE", "DF_Unificada.sqlite"))
     index = Path(index or os.environ.get("PORTAL_INDEX", str(database.with_name("DF_Pesquisa.sqlite"))))
     acervo_database = acervo_database or os.environ.get("PORTAL_ACERVO_DATABASE")
+    if acervo_scan and acervo_index:
+        raise ValueError("Escolha o índice do acervo ou a varredura explícita.")
+    acervo_index = None if acervo_scan else (acervo_index or os.environ.get("PORTAL_ACERVO_INDEX"))
     sessions, failures = {}, defaultdict(deque)
     state_lock, query_slots, export_slots = Lock(), BoundedSemaphore(4), BoundedSemaphore(1)
 
@@ -150,7 +158,10 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
             app.state.acervo = acervo_store
         elif acervo_database:
             from .acervo_browser import AcervoBrowser
-            app.state.acervo = AcervoBrowser(acervo_database)
+            source_path = Path(acervo_database)
+            search_path = None if acervo_scan else (Path(acervo_index) if acervo_index else
+                                                   source_path.with_name(source_path.stem + "_Pesquisa.sqlite"))
+            app.state.acervo = AcervoBrowser(source_path, search_index=search_path)
         else:
             app.state.acervo = None
         try:

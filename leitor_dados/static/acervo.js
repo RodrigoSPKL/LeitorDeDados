@@ -8,11 +8,12 @@
   const state = {configured: false, active: false, overview: false, sourceLoaded: false, source: null,
     q: '', recordQuery: '', sourcePage: 0, sourceHistory: [0], sourceNext: null, page: 0, history: [0], next: null,
     requests: {}, generations: {overview: 0, sources: 0, records: 0, global: 0}, lastRead: null, resumeRead: null,
-    global: newGlobalState()};
+    searchIndex: null, searchMode: 'unknown', global: newGlobalState()};
 
   function newGlobalState() {
     return {query: '', cursor: 0, upper: 0, totalRecords: 0, scanned: 0, skipped: 0,
       records: [], seen: new Set(), ranges: [], gapCount: 0, lastGapEnd: 0, requests: 0,
+      mode: 'unknown', candidates: 0, index: null, indexUnavailable: false,
       running: false, hasMore: true, phase: 'idle', invalidCursor: false};
   }
 
@@ -56,7 +57,9 @@
     clearGlobal();
     ['overview', 'sources', 'records'].forEach(abort);
     Object.assign(state, {overview: false, sourceLoaded: false, source: null, q: '', recordQuery: '', sourcePage: 0,
-      sourceHistory: [0], sourceNext: null, page: 0, history: [0], next: null, lastRead: null, resumeRead: null});
+      sourceHistory: [0], sourceNext: null, page: 0, history: [0], next: null, lastRead: null, resumeRead: null,
+      searchIndex: null, searchMode: 'unknown'});
+    clearSearchIndex();
     ['acervo-source-list', 'acervo-record-list'].forEach((id) => $(id).replaceChildren());
     ['acervo-total-records', 'acervo-total-sources'].forEach((id) => { $(id).textContent = '—'; });
     ['acervo-sources-loading', 'acervo-records-loading', 'acervo-sources-pagination', 'acervo-records-pagination',
@@ -103,8 +106,64 @@
       const read = state.resumeRead; state.resumeRead = null; loadRecords(read.sourceId, read.after, read.page, read.query);
     }
   }
+  function indexMetadata(value) {
+    const allowed = ['missing', 'building', 'ready', 'partial', 'stale', 'unavailable'];
+    const result = {state: value && allowed.includes(value.state) ? value.state : 'unavailable'};
+    for (const key of ['last_id', 'upper_id', 'scanned_rows', 'indexed_rows', 'hidden_rows', 'gap_rows', 'gap_count']) {
+      result[key] = value && Number.isSafeInteger(value[key]) && value[key] >= 0 ? value[key] : null;
+    }
+    return result;
+  }
+  function indexIncomplete(index) {
+    return !index || index.state !== 'ready' || index.gap_count > 0 || index.gap_rows > 0 ||
+      (index.last_id !== null && index.upper_id !== null && index.last_id < index.upper_id);
+  }
+  function clearSearchIndex() {
+    $('acervo-search-index').hidden = true;
+    for (const id of ['acervo-index-state', 'acervo-index-description', 'acervo-index-coverage', 'acervo-index-counts']) $(id).textContent = '';
+    $('acervo-index-bar').value = 0;
+    $('acervo-index-bar').setAttribute('aria-valuetext', 'Cobertura do índice indisponível.');
+    notice('acervo-index-warning', ''); $('acervo-index-prepare').hidden = true;
+    $('acervo-search-mode').textContent = 'Busca indexada';
+    $('acervo-index-refresh').disabled = false;
+  }
+  function renderSearchIndex() {
+    const index = state.searchIndex;
+    $('acervo-search-index').hidden = !index;
+    $('acervo-search-mode').textContent = state.searchMode === 'scan' ? 'Busca por leitura' : 'Busca indexada';
+    $('acervo-global-help').textContent = state.searchMode === 'scan' ?
+      'Use pelo menos três caracteres. O modo de leitura avança por trechos e pode demorar em bases grandes. Você pode pausar e retomar.' :
+      'Use pelo menos três caracteres. A busca consulta candidatos do índice e confere os registros encontrados, até 25 resultados por vez.';
+    if (!index) return;
+    const labels = {missing: 'Preparação necessária', building: 'Preparação em andamento', ready: 'Índice preparado',
+      partial: 'Índice com cobertura parcial', stale: 'Índice precisa ser atualizado', unavailable: 'Índice indisponível'};
+    $('acervo-index-state').textContent = labels[index.state];
+    const usable = ['building', 'ready', 'partial'].includes(index.state);
+    $('acervo-index-description').textContent = usable ?
+      'O índice localiza candidatos. A consulta lê apenas esses registros para conferir o conteúdo textual.' :
+      'O índice ainda não está disponível para pesquisar esta base.';
+    const percent = index.upper_id > 0 && index.last_id !== null ? Math.min(100, 100 * index.last_id / index.upper_id) : 0;
+    $('acervo-index-bar').value = percent;
+    $('acervo-index-bar').setAttribute('aria-valuetext', percentages.format(percent) + '% dos IDs cobertos pela preparação; intervalos indisponíveis podem estar incluídos.');
+    $('acervo-index-coverage').textContent = usable ? 'Cobertura aproximada do índice por IDs: ' + percentages.format(percent) + '% · ' + count(index.last_id) + ' de ' + count(index.upper_id) + '.' : '';
+    $('acervo-index-counts').textContent = usable ? count(index.indexed_rows) + ' registros indexados · ' + count(index.scanned_rows) + ' registros lidos na preparação · ' + count(index.hidden_rows) + ' linhas auxiliares ocultas' : '';
+    const gapWarning = index.gap_count > 0 || index.gap_rows > 0 ? ' Há trechos indisponíveis: ' + count(index.gap_count) + ' intervalo(s), com ' + count(index.gap_rows) + ' IDs. Os resultados podem estar incompletos.' : '';
+    notice('acervo-index-warning', usable && indexIncomplete(index) ?
+      'A busca cobre somente a parte já indexada; outros registros ainda podem estar fora dos resultados. Atualize o estado e repita a busca conforme a preparação avançar.' + gapWarning : '');
+    $('acervo-index-prepare').hidden = usable;
+  }
+  function updateSearchIndex(value, configured) {
+    state.searchMode = configured ? 'indexed' : 'scan';
+    state.searchIndex = configured ? indexMetadata(value) : null;
+    renderSearchIndex();
+    if (configured && ['building', 'ready', 'partial'].includes(state.searchIndex.state) && state.global.indexUnavailable) {
+      state.global.indexUnavailable = false; state.global.phase = 'paused'; state.global.index = state.searchIndex;
+      renderGlobal(state.global);
+    }
+  }
   async function loadOverview() {
     const request = begin('overview');
+    $('acervo-index-refresh').disabled = true;
     try {
       const response = await portal.request('/api/portal/acervo/status', {signal: request.controller.signal});
       const result = await response.json();
@@ -112,6 +171,7 @@
       state.overview = result.state === 'available';
       $('acervo-total-records').textContent = count(result.total_records);
       $('acervo-total-sources').textContent = count(result.total_sources);
+      updateSearchIndex(result.search_index, Object.prototype.hasOwnProperty.call(result, 'search_index'));
       $('acervo-integrity').hidden = result.verification === 'recorded';
       $('service-label').textContent = state.overview ? 'Acervo disponível para consulta' : 'Acervo indisponível no momento';
       $('service-state').className = 'service-state ' + (state.overview ? 'ready' : 'unavailable');
@@ -121,6 +181,8 @@
       $('service-label').textContent = 'Acervo indisponível no momento';
       $('service-state').className = 'service-state unavailable';
       handleError(error, 'acervo-notice', loadOverview);
+    } finally {
+      if (current('overview', request)) $('acervo-index-refresh').disabled = false;
     }
   }
   function sourceState(source) {
@@ -298,22 +360,28 @@
   function renderGlobal(job) {
     $('acervo-global-progress').hidden = !job.query;
     $('acervo-global-pause').hidden = !job.running;
-    $('acervo-global-resume').hidden = job.running || !job.query || !job.hasMore || job.invalidCursor;
+    $('acervo-global-resume').hidden = job.running || !job.query || !job.hasMore || job.invalidCursor || job.indexUnavailable;
     $('acervo-global-resume').textContent = job.records.length >= 25 ? 'Próximos resultados' : 'Retomar busca';
     const messages = {
-      running: 'Buscando trecho ' + count(job.requests) + ' a partir do ID ' + count(job.cursor) + '…',
+      running: job.mode === 'indexed' ? 'Consultando candidatos do índice · trecho ' + count(job.requests) + '…' :
+        job.mode === 'unknown' ? 'Iniciando a busca…' : 'Buscando trecho ' + count(job.requests) + ' a partir do ID ' + count(job.cursor) + '…',
       paused: 'Busca pausada. A posição e os resultados desta página foram mantidos.',
       batch: '25 resultados encontrados nesta página. Continue para procurar os próximos.',
-      complete: job.gapCount ? 'Fim da busca disponível, com trechos que não puderam ser lidos.' : 'Fim da busca disponível.',
-      error: 'A busca foi interrompida neste trecho. Retome para tentar novamente.',
+      complete: job.mode === 'indexed' ? (indexIncomplete(job.index) || job.gapCount ?
+        'Busca concluída na parte indexada. Os resultados ainda podem estar incompletos.' : 'Fim da busca no índice disponível.') :
+        job.gapCount ? 'Fim da busca disponível, com trechos que não puderam ser lidos.' : 'Fim da busca disponível.',
+      error: job.indexUnavailable ? 'Busca indisponível até preparar ou atualizar o índice.' : 'A busca foi interrompida neste trecho. Retome para tentar novamente.',
       invalid: 'A busca foi pausada porque o servidor não devolveu uma posição válida para continuar.',
     };
     $('acervo-global-status').textContent = messages[job.phase] || '';
+    $('acervo-global-bar').hidden = job.mode === 'indexed';
     const percent = job.upper > 0 ? Math.min(100, Math.max(0, 100 * job.cursor / job.upper)) : 0;
     $('acervo-global-bar').value = percent;
     $('acervo-global-bar').setAttribute('aria-valuetext', percentages.format(percent) + '% na sequência de IDs; pode incluir intervalos pulados.');
-    $('acervo-global-position').textContent = job.upper > 0 ? 'Posição aproximada por IDs: ' + percentages.format(percent) + '% · ' + count(job.cursor) + ' de ' + count(job.upper) + '. Inclui intervalos pulados; não é uma conferência de todos os registros.' : 'Aguardando a primeira leitura.';
-    $('acervo-global-counts').textContent = count(job.scanned) + ' registros examinados · ' + count(job.skipped) + ' linhas auxiliares ocultas · ' + count(job.records.length) + ' resultados nesta página';
+    $('acervo-global-position').textContent = job.mode === 'indexed' ? 'A consulta confere os candidatos do índice. A cobertura da preparação é mostrada acima; a busca não representa uma nova leitura de toda a base.' :
+      job.upper > 0 ? 'Posição aproximada por IDs: ' + percentages.format(percent) + '% · ' + count(job.cursor) + ' de ' + count(job.upper) + '. Inclui intervalos pulados; não é uma conferência de todos os registros.' : 'Aguardando a primeira leitura.';
+    $('acervo-global-counts').textContent = (job.mode === 'indexed' ? count(job.candidates) + ' candidatos do índice examinados' : count(job.scanned) + ' registros examinados') +
+      ' · ' + count(job.skipped) + ' linhas auxiliares ocultas · ' + count(job.records.length) + ' resultados nesta página';
     const gaps = job.ranges.map(range => count(range.from_id) + '–' + count(range.to_id)).join(', ');
     notice('acervo-global-gaps', job.gapCount ? 'A busca pulou ' + count(job.gapCount) + ' intervalo(s) indisponível(is)' + (gaps ? ': ' + gaps : '') + (job.gapCount > job.ranges.length ? ', entre outros' : '') + '. Os resultados podem estar incompletos.' : '');
   }
@@ -327,6 +395,7 @@
     $('acervo-global-status').textContent = '';
     $('acervo-global-position').textContent = 'Aguardando a primeira leitura.';
     $('acervo-global-bar').value = 0;
+    $('acervo-global-bar').hidden = false;
     $('acervo-global-bar').setAttribute('aria-valuetext', 'Aguardando a primeira leitura.');
     $('acervo-global-progress').hidden = true;
     notice('acervo-global-notice', ''); notice('acervo-global-gaps', '');
@@ -373,7 +442,8 @@
     // An expired session may retry its search intent, never restore old cards.
     return {query: job.query, cursor: job.cursor, upper: job.upper, totalRecords: job.totalRecords,
       scanned: job.scanned, skipped: job.skipped, ranges: job.ranges.map(range => ({...range})),
-      gapCount: job.gapCount, lastGapEnd: job.lastGapEnd, hasMore: job.hasMore, requests: job.requests};
+      gapCount: job.gapCount, lastGapEnd: job.lastGapEnd, hasMore: job.hasMore, requests: job.requests,
+      mode: job.mode, candidates: job.candidates, index: job.index ? {...job.index} : null};
   }
   function restoreGlobal(checkpoint) {
     if (!state.active) return;
@@ -385,7 +455,7 @@
   async function runGlobal() {
     if (!state.active) return;
     const job = state.global;
-    if (!job.query || job.running || !job.hasMore || job.invalidCursor) return;
+    if (!job.query || job.running || !job.hasMore || job.invalidCursor || job.indexUnavailable) return;
     if (needsLogin(() => restoreGlobal(globalCheckpoint(job)))) return;
     if (job.records.length >= 25) { job.records = []; job.seen = new Set(); $('acervo-global-records').replaceChildren(); }
     const sourceReading = !$('acervo-records-loading').hidden;
@@ -405,6 +475,22 @@
         const response = await portal.post('/api/portal/acervo/search', {q: job.query, after_id: after, limit: 25 - job.records.length}, request.controller.signal);
         const result = await response.json();
         if (!globalCurrent(request, job)) return;
+        if ((job.mode === 'indexed' || state.searchMode === 'indexed') && result.mode !== 'indexed') {
+          job.running = false; job.phase = 'error'; job.indexUnavailable = true;
+          notice('acervo-global-notice', 'A resposta não corresponde à busca indexada configurada. Atualize o portal e prepare o índice; a leitura completa não será iniciada.');
+          renderGlobal(job);
+          return;
+        }
+        if (result.mode === 'indexed') {
+          job.mode = 'indexed'; job.index = indexMetadata(result.index);
+          updateSearchIndex(job.index, true);
+          if (!['building', 'ready', 'partial'].includes(job.index.state)) {
+            job.running = false; job.phase = 'error'; job.indexUnavailable = true;
+            notice('acervo-global-notice', 'Prepare o índice no servidor com scripts/indexar_acervo.py e atualize o estado antes de pesquisar.');
+            renderGlobal(job);
+            return;
+          }
+        } else job.mode = 'scan';
         const next = result.has_more ? integer(result.next_after_id, true) : null;
         const position = integer(result.cursor_position, true);
         const upper = integer(result.upper_id, true);
@@ -424,6 +510,8 @@
           $('acervo-global-records').append(globalRecordCard(record, job.query));
         }
         job.scanned += Number.isSafeInteger(result.scanned_rows) && result.scanned_rows > 0 ? result.scanned_rows : 0;
+        job.candidates += Number.isSafeInteger(result.candidate_rows) && result.candidate_rows >= 0 ? result.candidate_rows :
+          job.mode === 'indexed' && Number.isSafeInteger(result.scanned_rows) && result.scanned_rows > 0 ? result.scanned_rows : 0;
         job.skipped += (Number.isSafeInteger(result.skipped_rows) && result.skipped_rows > 0 ? result.skipped_rows : 0) + hidden;
         addGlobalRanges(job, result.skipped_ranges);
         job.cursor = result.has_more ? next : position;
@@ -439,18 +527,20 @@
     } catch (error) {
       if (!globalCurrent(request, job) || error.name === 'AbortError') return;
       job.running = false; job.phase = 'error';
+      if (job.mode === 'indexed' && state.searchIndex && ['missing', 'stale', 'unavailable'].includes(state.searchIndex.state)) job.indexUnavailable = true;
       renderGlobal(job);
       if (error.status === 401) {
         const checkpoint = globalCheckpoint(job);
         portal.requireLogin(() => restoreGlobal(checkpoint));
-      } else notice('acervo-global-notice', error.message || 'Não foi possível ler este trecho. Retome a busca para tentar novamente.');
+      } else notice('acervo-global-notice', (error.message || 'Não foi possível ler este trecho. Retome a busca para tentar novamente.') +
+        (job.indexUnavailable ? ' Prepare a busca no servidor com scripts/indexar_acervo.py e atualize o estado.' : ''));
     }
   }
   function applyGlobalQuery(query) {
-    if (!query || query.length > 256) { notice('acervo-global-notice', 'Informe um texto de até 256 caracteres para buscar em todas as fontes.'); return; }
+    if (query.length < 3 || query.length > 256) { notice('acervo-global-notice', 'Informe de 3 a 256 caracteres para buscar em todas as fontes.'); return; }
     if (needsLogin(() => applyGlobalQuery(query))) return;
     clearGlobal();
-    state.global.query = query;
+    state.global.query = query; state.global.mode = state.searchMode; state.global.index = state.searchIndex;
     $('acervo-global-query').value = query;
     runGlobal();
   }
@@ -473,6 +563,7 @@
   $('acervo-global-pause').addEventListener('click', pauseGlobal);
   $('acervo-global-resume').addEventListener('click', runGlobal);
   $('acervo-global-clear').addEventListener('click', clearGlobal);
+  $('acervo-index-refresh').addEventListener('click', () => { if (!needsLogin(loadOverview)) loadOverview(); });
   $('acervo-record-search').addEventListener('submit', (event) => { event.preventDefault(); applyRecordQuery($('acervo-record-query').value.trim()); });
   $('acervo-record-search-clear').addEventListener('click', () => { $('acervo-record-query').value = ''; applyRecordQuery(''); });
   $('acervo-sources-next').addEventListener('click', () => { if (state.sourceNext !== null) loadSources(state.q, state.sourceNext, state.sourcePage + 1); });

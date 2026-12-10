@@ -119,7 +119,7 @@ class AcervoGlobalApiTests(unittest.TestCase):
                 ])
             before = hashlib.sha256(database.read_bytes()).digest()
             with TestClient(create_portal_app(api_key=KEY, acervo_database=database,
-                                              search_enabled=False)) as client:
+                                              search_enabled=False, acervo_scan=True)) as client:
                 client.post("/api/portal/session", json={"api_key": KEY})
                 global_result = client.post("/api/portal/acervo/search", json={"q": "texto"})
                 self.assertEqual(global_result.status_code, 200)

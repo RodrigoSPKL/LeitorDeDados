@@ -61,6 +61,13 @@ let release;
 let globalHoldConsumed = false;
 let globalAuthExpired = false;
 let globalRelease;
+let indexState = mode === 'global-index-partial' ? 'building' : mode === 'global-index-missing' ? 'missing' : 'ready';
+let indexLast = indexState === 'building' ? 4000 : 10000;
+function indexStatus() {
+  return {state: indexState, last_id: indexLast, upper_id: 10000, scanned_rows: indexLast,
+    indexed_rows: Math.max(0, indexLast - 100), hidden_rows: 100,
+    gap_rows: indexState === 'partial' ? 2000 : 0, gap_count: indexState === 'partial' ? 1 : 0};
+}
 const sources = [
   {id: 1, path: '<img src=x onerror=alert(1)>.csv', format: 'csv', state: 'carregado', rows: 28, has_error: false},
   {id: 2, path: 'Fictitious second.txt', format: 'text', state: 'importando', rows: 2, has_error: true},
@@ -74,6 +81,16 @@ function globalResult(body) {
   const result = {records: [], query: body.q, scanned_rows: 2000, skipped_rows: 0, skipped_ranges: [],
     has_more: true, next_after_id: after + 2000, last_examined: after + 2000,
     cursor_position: after + 2000, upper_id: 10000, total_records: 10000, scan_limited: true};
+  if (mode.startsWith('global-index-')) {
+    if (body.q === 'LEGACY') return result;
+    const index = indexStatus();
+    const limited = index.state === 'building';
+    return {...result, mode: 'indexed', index, candidate_rows: limited ? 0 : after ? 1 : 2,
+      scanned_rows: 20000, records: limited || !after ? [] : [{...record(sources[1], 8000), source: sources[1]}],
+      has_more: !limited && !after, next_after_id: limited || after ? null : 5000,
+      cursor_position: limited ? index.last_id : after ? 10000 : 5000, upper_id: index.last_id,
+      last_examined: limited ? null : after ? 8000 : 4000, skipped_rows: 0, scan_limited: !limited && !after};
+  }
   if (mode === 'global-invalid') return body.q === 'MISMATCH' ? {...result, next_after_id: 2000, cursor_position: 1000} :
     body.q === 'OUTSIDE' ? {...result, next_after_id: 10001, cursor_position: 2000} :
       {...result, next_after_id: after, cursor_position: after, scanned_rows: 0};
@@ -131,7 +148,8 @@ const context = {
     assert.equal(options.credentials, 'same-origin');
     if (!signedIn) return error(401, 'Entre com sua chave.');
     if (path === '/api/portal/acervo/status') {
-      const result = {state: 'available', total_records: 503012345, total_sources: 4, verification: 'unconfirmed'};
+      const result = {state: 'available', total_records: 503012345, total_sources: 4, verification: 'unconfirmed',
+        ...(mode.startsWith('global-index-') ? {search_index: indexStatus()} : {})};
       if (holdOverview) { holdOverview = false; return new Promise(resolve => metadataReleases.push(() => resolve(ok(result)))); }
       return ok(result);
     }
@@ -146,6 +164,11 @@ const context = {
       assert.ok(mode.startsWith('global-'));
       assert.ok(body.limit > 0 && body.limit <= 25);
       assert.deepEqual(Object.keys(body).sort(), ['after_id', 'limit', 'q']);
+      if (mode.startsWith('global-index-') && ['missing', 'stale', 'unavailable'].includes(indexState)) return error(503,
+        'O índice de busca do acervo não está disponível. Execute scripts/indexar_acervo.py no Linux; a varredura lenta não será iniciada.');
+      if (mode === 'global-index-auth' && body.after_id === 5000 && !globalAuthExpired) {
+        globalAuthExpired = true; signedIn = false; return error(401, 'Entre com sua chave.');
+      }
       if (mode === 'global-auth' && body.after_id === 2000 && !globalAuthExpired) {
         globalAuthExpired = true; signedIn = false; return error(401, 'Entre com sua chave.');
       }
@@ -510,6 +533,84 @@ async function waitFor(predicate) {
     assert.match(get('acervo-global-counts').textContent, /6\.000 registros examinados/);
     assert.equal(get('access-key').value, '');
   }
+  if (mode === 'global-index-ready') {
+    assert.equal(get('acervo-search-index').hidden, false);
+    assert.match(get('acervo-index-state').textContent, /Índice preparado/);
+    await globalSearch('INDEXED');
+    await waitFor(() => globalCalls().length === 2 && get('acervo-global-pause').hidden);
+    assert.deepEqual(globalCalls().map(call => call.body.after_id), [0, 5000]);
+    assert.equal(get('acervo-global-records').children.length, 1);
+    assert.match(get('acervo-global-counts').textContent, /3 candidatos do índice examinados/);
+    assert.doesNotMatch(get('acervo-global-counts').textContent, /40\.000 registros examinados/);
+    assert.equal(get('acervo-global-bar').hidden, true);
+    assert.match(get('acervo-global-status').textContent, /Fim da busca no índice/);
+    assert.equal(get('acervo-search-mode').textContent, 'Busca indexada');
+    holdOverview = true;
+    await fire('acervo-index-refresh');
+    assert.equal(metadataReleases.length, 1);
+    await fire('session-button'); metadataReleases[0](); await settle();
+    assert.equal(get('acervo-search-index').hidden, true);
+    assert.equal(get('acervo-index-counts').textContent, '');
+    assert.equal(get('acervo-index-coverage').textContent, '');
+    assert.equal(get('acervo-index-refresh').disabled, false);
+  }
+  if (mode === 'global-index-partial') {
+    assert.match(get('acervo-index-state').textContent, /Preparação em andamento/);
+    assert.match(get('acervo-index-coverage').textContent, /40%/);
+    await globalSearch('PREFIX');
+    await waitFor(() => globalCalls().length === 1 && get('acervo-global-pause').hidden);
+    assert.equal(get('acervo-global-records').children.length, 0);
+    assert.match(get('acervo-global-status').textContent, /parte indexada/);
+    assert.equal(get('acervo-index-warning').hidden, false);
+    indexState = 'partial'; indexLast = 10000;
+    const before = calls.length;
+    await fire('acervo-index-refresh');
+    assert.equal(calls.length, before + 1, 'Index progress refreshes only on request');
+    assert.match(get('acervo-index-coverage').textContent, /100%/);
+    assert.match(get('acervo-index-warning').textContent, /trechos indisponíveis/);
+    await globalSearch('GAPS');
+    await waitFor(() => globalCalls().length === 3 && get('acervo-global-pause').hidden);
+    assert.match(get('acervo-global-status').textContent, /resultados ainda podem estar incompletos/);
+    assert.equal(get('acervo-index-warning').hidden, false);
+    assert.match(get('acervo-index-counts').textContent, /9\.900 registros indexados/);
+  }
+  if (mode === 'global-index-missing') {
+    assert.equal(get('acervo-index-prepare').hidden, false);
+    await globalSearch('ab');
+    assert.equal(globalCalls().length, 0);
+    assert.match(get('acervo-global-notice').textContent, /3 a 256/);
+    for (const state of ['missing', 'stale', 'unavailable']) {
+      indexState = state; await fire('acervo-index-refresh');
+      const before = globalCalls().length;
+      await globalSearch('MISSING-' + state);
+      await waitFor(() => globalCalls().length === before + 1 && get('acervo-global-pause').hidden);
+      assert.equal(globalCalls().length, before + 1);
+      assert.match(get('acervo-global-notice').textContent, /scripts\/indexar_acervo\.py/);
+      assert.equal(get('acervo-global-resume').hidden, true);
+      assert.equal(calls.filter(call => call.path.endsWith('/records')).length, 0, 'No raw record scan fallback');
+    }
+    indexState = 'building'; indexLast = 2000;
+    await fire('acervo-index-refresh');
+    assert.equal(get('acervo-global-resume').hidden, false);
+    await fire('acervo-global-resume');
+    await waitFor(() => globalCalls().length === 4 && get('acervo-global-pause').hidden);
+    assert.match(get('acervo-global-status').textContent, /parte indexada/);
+    indexState = 'ready'; indexLast = 10000; await fire('acervo-index-refresh');
+    await globalSearch('LEGACY');
+    await waitFor(() => globalCalls().length === 5 && get('acervo-global-pause').hidden);
+    assert.match(get('acervo-global-notice').textContent, /resposta não corresponde/);
+    assert.equal(get('acervo-global-resume').hidden, true);
+  }
+  if (mode === 'global-index-auth') {
+    await globalSearch('INDEXED');
+    await waitFor(() => get('login-dialog').open);
+    await login();
+    await waitFor(() => globalCalls().length === 3 && get('acervo-global-pause').hidden);
+    assert.deepEqual(globalCalls().map(call => call.body.after_id), [0, 5000, 5000]);
+    assert.match(get('acervo-global-counts').textContent, /3 candidatos do índice examinados/);
+    assert.equal(get('acervo-global-records').children.length, 1);
+    assert.equal(get('acervo-global-bar').hidden, true);
+  }
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
 
@@ -575,6 +676,18 @@ class AcervoBrowserFrontendTests(unittest.TestCase):
 
     def test_source_browsing_shows_server_suppression_counts_and_unreadable_intervals(self):
         self.run_mode("server-source")
+
+    def test_indexed_search_reports_candidate_work_and_clears_index_metadata_on_logout(self):
+        self.run_mode("global-index-ready")
+
+    def test_index_building_and_partial_coverage_remain_explicit_when_a_query_finishes(self):
+        self.run_mode("global-index-partial")
+
+    def test_missing_index_never_falls_back_to_scanning_and_manual_refresh_unblocks_prepared_search(self):
+        self.run_mode("global-index-missing")
+
+    def test_expired_indexed_search_keeps_its_mode_and_candidate_cursor_after_login(self):
+        self.run_mode("global-index-auth")
 
 
 if __name__ == "__main__":

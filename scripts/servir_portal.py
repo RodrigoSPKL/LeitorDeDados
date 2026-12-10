@@ -36,6 +36,8 @@ def main(argv=None):
     parser.add_argument("--database", type=Path, help="Base unificada da pesquisa de pessoas.")
     parser.add_argument("--index", type=Path)
     parser.add_argument("--acervo-database", type=Path, help="SQLite do acervo para análise por fonte_id; somente leitura.")
+    parser.add_argument("--acervo-index", type=Path, help="Índice separado do acervo; padrão: NOME_Pesquisa.sqlite ao lado da base.")
+    parser.add_argument("--acervo-scan", action="store_true", help="Permitir a varredura lenta em vez da busca indexada; uso explícito.")
     parser.add_argument("--acervo-only", action="store_true", help="Abrir somente a análise por fontes, sem índice de pessoas.")
     parser.add_argument("--key-file", type=Path, default=Path.home() / ".config" / "leitor-dados" / "portal.key")
     parser.add_argument("--host", default="127.0.0.1")
@@ -47,12 +49,17 @@ def main(argv=None):
         parser.error("Informe --database ou --acervo-database.")
     if args.acervo_only and not args.acervo_database:
         parser.error("--acervo-only exige --acervo-database.")
+    if (args.acervo_index or args.acervo_scan) and not args.acervo_database:
+        parser.error("--acervo-index e --acervo-scan exigem --acervo-database.")
+    if args.acervo_index and args.acervo_scan:
+        parser.error("Escolha --acervo-index ou --acervo-scan.")
     try:
         key = prepare_key(args.key_file)
         import uvicorn
         from leitor_dados.portal_api import create_portal_app
         app = create_portal_app(args.database, args.index, api_key=key,
                                 acervo_database=args.acervo_database,
+                                acervo_index=args.acervo_index, acervo_scan=args.acervo_scan,
                                 search_enabled=bool(args.database) and not args.acervo_only)
         print(f"Interface: http://{args.host}:{args.port}", flush=True)
         print(f"Chave de acesso guardada em: {args.key_file}", flush=True)
