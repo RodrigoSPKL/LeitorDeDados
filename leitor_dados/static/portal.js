@@ -140,7 +140,6 @@
     $('export-button').disabled = loading;
     $('search-form').setAttribute('aria-busy', String(loading));
     if (loading) {
-      $('initial-state').hidden = true;
       $('empty-state').hidden = true;
       $('live-status').textContent = 'Pesquisando. Aguarde um instante.';
     }
@@ -240,7 +239,6 @@
       $('results-list').replaceChildren(fragment);
       $('results-toolbar').hidden = false;
       $('empty-state').hidden = state.people.length !== 0;
-      $('initial-state').hidden = true;
       const first = page * 25 + 1;
       const last = first + state.people.length - 1;
       $('results-summary').textContent = state.people.length ? 'Exibindo ' + numberFormat.format(first) + '–' + numberFormat.format(last) + ' · Agrupado por documento' : 'Nenhuma pessoa corresponde a esta pesquisa.';
@@ -256,7 +254,6 @@
       if (error.name === 'AbortError' || generation !== state.generation) return;
       if (error.status === 401) requireLogin(() => search(filters, cursor, page));
       else showNotice(error.message || 'Não foi possível pesquisar. Confira sua conexão.');
-      if (!state.filters) $('initial-state').hidden = false;
     } finally {
       if (generation === state.generation) {
         state.controller = null;
@@ -281,7 +278,6 @@
     $('active-filters').hidden = true;
     $('results-toolbar').hidden = true;
     $('empty-state').hidden = true;
-    $('initial-state').hidden = false;
     showNotice('');
     setLoading(false);
     updateFilterCount();
@@ -464,8 +460,6 @@
   $('previous-button').addEventListener('click', () => { if (state.page > 0 && state.filters) search({...state.filters}, state.history[state.page - 1], state.page - 1); });
   $('about-button').addEventListener('click', () => openDialog('about-dialog'));
   document.querySelectorAll('[data-close-dialog]').forEach((button) => button.addEventListener('click', () => closeDialog(button.dataset.closeDialog)));
-  document.querySelectorAll('[data-example]').forEach((button) => button.addEventListener('click', () => { $('query').value = button.dataset.example; updateFilterCount(); search(readFilters()); }));
-  document.querySelectorAll('[data-open-filter]').forEach((button) => button.addEventListener('click', () => { toggleFilters(true); $('filter-' + button.dataset.openFilter).focus(); }));
 
   $('session-button').addEventListener('click', async () => {
     if (!state.signedIn) { requireLogin(); return; }

@@ -250,7 +250,7 @@ async function waitFor(predicate) {
   vm.runInNewContext(fs.readFileSync(portalPath, 'utf8'), context, {filename: portalPath});
   vm.runInNewContext(fs.readFileSync(archivePath, 'utf8'), context, {filename: archivePath});
   await settle();
-  for (const id of ['hero-title', 'acervo-integrity', 'acervo-global-title', 'acervo-search-index',
+  for (const id of ['initial-state', 'hero-title', 'acervo-integrity', 'acervo-global-title', 'acervo-search-index',
       'acervo-index-title', 'acervo-index-state', 'acervo-index-refresh', 'acervo-index-description',
       'acervo-index-bar', 'acervo-index-coverage', 'acervo-index-counts', 'acervo-index-warning',
       'acervo-index-prepare', 'acervo-global-status', 'acervo-global-position']) {

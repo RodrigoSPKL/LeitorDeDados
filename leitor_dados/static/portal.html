@@ -67,12 +67,6 @@
       </div>
       <p id="live-status" class="sr-only" role="status" aria-live="polite"></p>
       <div id="notice" class="notice" role="alert" hidden></div>
-      <div id="initial-state" class="initial-state">
-        <div class="empty-art" aria-hidden="true"><div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div><div class="art-node node-one"></div><div class="art-node node-two"></div><div class="art-core"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5" stroke-linecap="round"/></svg></div></div>
-        <h2>O próximo detalhe começa aqui.</h2>
-        <p>Encontre pessoas e explore as informações disponíveis.<br>Use os filtros para chegar mais perto do que procura.</p>
-        <div class="suggestions"><span>Experimente</span><button type="button" data-example="Asa Norte">Asa Norte</button><button type="button" data-example="Qd 12">Qd 12</button><button type="button" data-open-filter="documento">Um CPF</button></div>
-      </div>
       <div id="loading-state" class="loading-state" hidden aria-label="Pesquisando" aria-busy="true"><div class="skeleton-card"><span></span><span></span><span></span></div><div class="skeleton-card"><span></span><span></span><span></span></div><div class="skeleton-card"><span></span><span></span><span></span></div></div>
       <div id="empty-state" class="empty-state" hidden><div class="empty-symbol" aria-hidden="true">⌕</div><h2>Nenhuma correspondência por aqui.</h2><p>Tente menos filtros ou uma parte menor do nome ou do endereço.</p><button id="adjust-filters" type="button" class="button secondary">Ajustar pesquisa</button></div>
       <div id="results-list" class="results-list"></div>
@@ -80,7 +74,7 @@
     </section>
     </div>
     <section id="acervo-view" class="acervo-view" role="tabpanel" aria-labelledby="acervo-tab" hidden>
-      <div class="acervo-stats"><div><span id="acervo-total-records">—</span><p>Registros contabilizados</p></div><div><span id="acervo-total-sources">—</span><p>Fontes no acervo</p></div><p>Os totais vêm do controle da importação. Não representam pessoas únicas ou registros integralmente conferidos.</p></div>
+      <div class="acervo-stats"><div><span id="acervo-total-records">—</span><p>Registros contabilizados</p></div><div><span id="acervo-total-sources">—</span><p>Fontes no acervo</p></div></div>
       <p id="acervo-notice" class="notice" role="alert" hidden></p>
       <div id="acervo-login" class="acervo-welcome"><h2>Seu acervo, por dentro.</h2><p>Entre com a mesma chave de acesso para explorar os arquivos e seus registros.</p><button id="acervo-login-button" class="button primary" type="button">Entrar e analisar fontes</button></div>
       <section id="acervo-global" class="acervo-global" aria-label="Busca global" hidden>
@@ -123,7 +117,7 @@
     </section>
   </main>
 
-  <footer class="site-footer shell"><p>Acervo<span aria-hidden="true"> · </span>Mais contexto. Melhores conexões.</p><div id="service-state" class="service-state"><span class="service-dot" aria-hidden="true"></span><span id="service-label">Conectando à base</span></div></footer>
+  <footer class="site-footer shell"><div id="service-state" class="service-state"><span class="service-dot" aria-hidden="true"></span><span id="service-label">Conectando à base</span></div></footer>
 
   <dialog id="login-dialog" class="modal login-modal" aria-labelledby="login-title">
     <form id="login-form" autocomplete="off">
