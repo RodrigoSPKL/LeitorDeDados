@@ -7,6 +7,37 @@
   const numberFormat = new Intl.NumberFormat('pt-BR');
   const extensionListeners = {session: [], status: []};
   const state = {filters: null, people: [], history: [null], page: 0, next: null, controller: null, generation: 0, signedIn: false, pending: null, status: null, exportController: null, detailController: null, loginController: null};
+  const serviceStatus = {active: 'people', people: {label: 'Verificando disponibilidade', kind: ''}, acervo: {label: 'Análise de fontes não configurada', kind: ''}};
+
+  function renderServiceStatus() {
+    const status = serviceStatus[serviceStatus.active];
+    $('service-label').textContent = status.label;
+    $('service-state').className = 'service-state' + (status.kind ? ' ' + status.kind : '');
+  }
+
+  function setServiceStatus(view, label, kind = '') {
+    if (view !== 'people' && view !== 'acervo') return;
+    serviceStatus[view] = {label, kind};
+    if (serviceStatus.active === view) renderServiceStatus();
+  }
+
+  function setActiveView(view) {
+    if (view !== 'people' && view !== 'acervo') return;
+    serviceStatus.active = view;
+    renderServiceStatus();
+  }
+
+  function updatePeopleStatus(status) {
+    if (status.state === 'ready') {
+      const count = Number(status.indexed_documents);
+      setServiceStatus('people', 'Base disponível' + (Number.isFinite(count) && count > 0 ? ' · ' + numberFormat.format(count) + ' documentos' : ''), 'ready');
+      return;
+    }
+    const labels = {missing: 'Índice de pessoas não encontrado', disabled: 'Pesquisa de pessoas não configurada',
+      indexing: 'Preparando índice de pessoas', preparing: 'Preparando índice de pessoas', stale: 'Índice de pessoas precisa ser atualizado'};
+    const pending = ['disabled', 'indexing', 'preparing'].includes(status.state);
+    setServiceStatus('people', labels[status.state] || 'Pesquisa de pessoas indisponível', pending ? '' : 'unavailable');
+  }
 
   function node(tag, className, text) {
     const element = document.createElement(tag);
@@ -438,15 +469,11 @@
       const status = await response.json();
       state.status = status;
       setSignedIn(status.auth_required === false);
-      const ready = status.state === 'ready';
-      $('service-state').className = 'service-state ' + (ready ? 'ready' : 'unavailable');
-      const count = Number(status.indexed_documents);
-      $('service-label').textContent = ready ? 'Base disponível' + (Number.isFinite(count) && count > 0 ? ' · ' + numberFormat.format(count) + ' documentos' : '') : status.state === 'indexing' ? 'Preparando a pesquisa' : 'Base indisponível no momento';
+      updatePeopleStatus(status);
       extensionListeners.status.forEach((listener) => listener(status));
       if (status.state === 'indexing') setTimeout(refreshStatus, 15000);
     } catch (error) {
-      $('service-state').className = 'service-state unavailable';
-      $('service-label').textContent = 'Não foi possível conectar';
+      setServiceStatus('people', 'Não foi possível conectar à pesquisa de pessoas', 'unavailable');
     }
   }
 
@@ -517,7 +544,7 @@
 
   const tip = $('search-tip');
   globalThis.LeitorPortal = {
-    request, post, requireLogin,
+    request, post, requireLogin, setActiveView, setServiceStatus,
     isSignedIn: () => state.signedIn,
     onStatus(listener) { extensionListeners.status.push(listener); if (state.status) listener(state.status); },
     onSession(listener) { extensionListeners.session.push(listener); },

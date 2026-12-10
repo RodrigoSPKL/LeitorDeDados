@@ -75,13 +75,11 @@
     $('acervo-records-empty').hidden = false;
     $('acervo-sources-empty').hidden = true;
     $('acervo-browser').hidden = true; $('acervo-global').hidden = true; $('acervo-login').hidden = false;
-    if (state.active) {
-      $('service-label').textContent = 'Análise de fontes configurada';
-      $('service-state').className = 'service-state';
-    }
+    portal.setServiceStatus('acervo', state.configured ? 'Análise de fontes configurada' : 'Análise de fontes não configurada');
   }
   function activate(active) {
     state.active = active;
+    portal.setActiveView(active ? 'acervo' : 'people');
     $('people-view').hidden = active;
     $('acervo-view').hidden = !active;
     $('people-tab').setAttribute('aria-selected', String(!active));
@@ -140,13 +138,11 @@
       $('acervo-total-records').textContent = count(result.total_records);
       $('acervo-total-sources').textContent = count(result.total_sources);
       updateSearchIndex(result.search_index, Object.prototype.hasOwnProperty.call(result, 'search_index'));
-      $('service-label').textContent = state.overview ? 'Acervo disponível para consulta' : 'Acervo indisponível no momento';
-      $('service-state').className = 'service-state ' + (state.overview ? 'ready' : 'unavailable');
+      portal.setServiceStatus('acervo', state.overview ? 'Acervo disponível para consulta' : 'Acervo indisponível no momento', state.overview ? 'ready' : 'unavailable');
       if (!state.overview) notice('acervo-notice', 'O acervo não está disponível para leitura. Confira sua conexão ou tente novamente.');
     } catch (error) {
       if (!current('overview', request) || error.name === 'AbortError') return;
-      $('service-label').textContent = 'Acervo indisponível no momento';
-      $('service-state').className = 'service-state unavailable';
+      portal.setServiceStatus('acervo', 'Acervo indisponível no momento', 'unavailable');
       handleError(error, 'acervo-notice', loadOverview);
     }
   }
@@ -532,10 +528,7 @@
     const configured = Boolean(status.acervo && status.acervo.configured);
     const first = !state.configured && configured;
     state.configured = configured; $('view-switcher').hidden = !configured;
+    if (first || !configured) portal.setServiceStatus('acervo', configured ? 'Análise de fontes configurada' : 'Análise de fontes não configurada');
     if (first && status.state !== 'ready') activate(true);
-    if (configured && status.state !== 'ready') {
-      $('service-label').textContent = 'Análise de fontes configurada';
-      $('service-state').className = 'service-state';
-    }
   });
 })();

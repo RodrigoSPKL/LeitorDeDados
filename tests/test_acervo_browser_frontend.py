@@ -56,6 +56,7 @@ let failQueryOnce = false;
 let holdNext = false;
 let holdOverview = false;
 let holdSources = false;
+let failOverview = mode === 'service-ready';
 const metadataReleases = [];
 let release;
 let globalHoldConsumed = false;
@@ -138,7 +139,8 @@ const context = {
   fetch: async (path, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : null;
     calls.push({path, body, signal: options.signal, method: options.method});
-    if (path === '/api/portal/status') return ok({state: mode === 'disabled' ? 'ready' : 'disabled', auth_required: !signedIn,
+    if (path === '/api/portal/status') return ok({state: ['disabled', 'service-ready'].includes(mode) ? 'ready' :
+      mode === 'service-missing' ? 'missing' : 'disabled', auth_required: !signedIn,
       indexed_documents: 42, ...(mode === 'disabled' ? {} : {acervo: {configured: true}})});
     if (path === '/api/portal/session') {
       if (options.method === 'POST') signedIn = true;
@@ -151,8 +153,9 @@ const context = {
       const result = {state: 'available', total_records: 503012345, total_sources: 4, verification: 'unconfirmed',
         ...(mode.startsWith('global-index-') ? {search_index: indexStatus()} : {})};
       if (mode === 'cleaned-partial') Object.assign(result, {verification: 'recorded', cleanup: {unreadable_rows: 55}});
-      if (holdOverview) { holdOverview = false; return new Promise(resolve => metadataReleases.push(() => resolve(ok(result)))); }
-      return ok(result);
+      const response = failOverview ? error(503, 'Acervo temporariamente indisponível.') : ok(result);
+      if (holdOverview) { holdOverview = false; return new Promise(resolve => metadataReleases.push(() => resolve(response))); }
+      return response;
     }
     assert.equal(options.method, 'POST');
     if (path === '/api/portal/acervo/sources') {
@@ -259,6 +262,55 @@ async function waitFor(predicate) {
   if (mode === 'disabled') {
     assert.equal(calls.length, 1);
     assert.equal(get('view-switcher').hidden, true);
+    return;
+  }
+  if (mode === 'service-missing') {
+    assert.equal(get('acervo-view').hidden, false);
+    assert.match(get('service-state').className, /\bready\b/);
+    assert.match(get('service-label').textContent, /^Acervo disponível/);
+    await fire('people-tab');
+    assert.equal(get('people-view').hidden, false);
+    assert.equal(get('acervo-view').hidden, true);
+    assert.match(get('service-state').className, /\bunavailable\b/);
+    assert.equal(get('service-label').textContent, 'Índice de pessoas não encontrado');
+    assert.doesNotMatch(get('service-label').textContent, /Acervo disponível/);
+    await fire('acervo-tab');
+    assert.match(get('service-state').className, /\bready\b/);
+    assert.match(get('service-label').textContent, /^Acervo disponível/);
+    await fire('people-nav-link');
+    assert.match(get('service-state').className, /\bunavailable\b/);
+    assert.equal(get('service-label').textContent, 'Índice de pessoas não encontrado');
+    assert.equal(calls.filter(call => call.path === '/api/portal/status').length, 1,
+      'Switching tabs must restore the actual people status without rereading the database');
+    return;
+  }
+  if (mode === 'service-ready') {
+    assert.equal(get('people-view').hidden, false);
+    assert.match(get('service-state').className, /\bready\b/);
+    assert.match(get('service-label').textContent, /^Base disponível.*42 documentos/);
+    assert.equal(calls.filter(call => call.path === '/api/portal/acervo/status').length, 0);
+    await fire('acervo-tab');
+    assert.match(get('service-state').className, /\bunavailable\b/);
+    assert.match(get('service-label').textContent, /^Acervo indisponível/);
+    await fire('people-tab');
+    assert.match(get('service-state').className, /\bready\b/);
+    assert.match(get('service-label').textContent, /^Base disponível.*42 documentos/);
+    failOverview = false; holdOverview = true;
+    await fire('acervo-tab');
+    assert.equal(metadataReleases.length, 1);
+    const pending = calls.filter(call => call.path === '/api/portal/acervo/status').at(-1);
+    await fire('people-tab');
+    assert.equal(pending.signal.aborted, true);
+    metadataReleases[0](); await settle();
+    assert.match(get('service-state').className, /\bready\b/);
+    assert.match(get('service-label').textContent, /^Base disponível.*42 documentos/,
+      'A late inactive archive response cannot paint its availability over the people status');
+    await fire('acervo-tab');
+    assert.match(get('service-state').className, /\bready\b/);
+    assert.match(get('service-label').textContent, /^Acervo disponível/);
+    await fire('people-tab');
+    assert.match(get('service-label').textContent, /^Base disponível.*42 documentos/);
+    assert.equal(calls.filter(call => call.path === '/api/portal/status').length, 1);
     return;
   }
   assert.equal(get('acervo-view').hidden, false);
@@ -654,6 +706,12 @@ class AcervoBrowserFrontendTests(unittest.TestCase):
 
     def test_source_selection_keyset_pages_jump_and_untrusted_fields_render_as_text(self):
         self.run_mode("browse")
+
+    def test_missing_people_index_remains_unavailable_after_browsing_available_archive(self):
+        self.run_mode("service-missing")
+
+    def test_ready_people_status_survives_archive_failure_and_late_inactive_responses(self):
+        self.run_mode("service-ready")
 
     def test_late_record_responses_cannot_replace_another_source_or_restore_logout_data(self):
         self.run_mode("stale")
