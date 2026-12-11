@@ -3,6 +3,9 @@
 
 
 
+
+
+
 (() => {
   'use strict';
 
@@ -12,14 +15,13 @@
   const labels = {q: 'Pesquisa', documento: 'Documento', nome: 'Nome', telefone: 'Telefone', cep: 'CEP', uf: 'Estado', cidade: 'Cidade', bairro: 'Bairro', endereco: 'Endereço'};
   const numberFormat = new Intl.NumberFormat('pt-BR');
   const extensionListeners = {session: [], status: []};
-  const state = {filters: null, people: [], history: [null], page: 0, next: null, controller: null, generation: 0, signedIn: false, pending: null, status: null, exportController: null, detailController: null, loginController: null};
+  const state = {filters: null, people: [], history: [null], page: 0, next: null, controller: null, generation: 0, signedIn: false, pending: null, status: null, exportController: null, detailController: null, loginController: null, peopleLoading: false, peopleSearched: false, peopleFailed: false};
   const serviceStatus = {active: 'people', people: {label: 'Verificando disponibilidade', kind: ''}, acervo: {label: 'Análise de fontes não configurada', kind: ''}};
 
-  // Busca integrada no acervo: estado e cursor independentes da busca de pessoas.
+  // Resultados das duas APIs na mesma lista. A segunda API lê um lote por vez.
   const ARCHIVE_PAGE_SIZE = 25;
-  const ARCHIVE_WINDOWS_PER_RUN = 10;
   const ARCHIVE_INDEX_STATES = new Set(['building', 'ready', 'partial']);
-  const archive = {job: null, ui: null};
+  const archive = {job: null, detailOpen: false};
 
   function archiveCount(value) {
     return Number.isSafeInteger(value) && value >= 0 ? numberFormat.format(value) : '—';
@@ -29,40 +31,6 @@
     if (!/^\d{1,16}$/.test(String(value))) return null;
     const parsed = Number(value);
     return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
-  }
-
-  function ensureArchiveUI() {
-    if (archive.ui) return archive.ui;
-    const root = node('section', 'unified-archive-results');
-    root.id = 'unified-archive-results';
-    root.hidden = true;
-    root.setAttribute('aria-labelledby', 'unified-archive-title');
-    root.style.marginTop = '2rem';
-    root.style.gridColumn = '1 / -1';
-    const title = node('h2', '', 'Registros do acervo');
-    title.id = 'unified-archive-title';
-    const scope = node('p', 'result-context');
-    const summary = node('p', 'result-context');
-    summary.setAttribute('role', 'status');
-    const warning = node('p', 'notice');
-    warning.hidden = true;
-    const list = node('div', 'archive-record-list');
-    const controls = node('div', 'archive-pagination');
-    const pause = node('button', 'text-button', 'Pausar busca no acervo');
-    const resume = node('button', 'text-button', 'Continuar busca no acervo');
-    pause.type = 'button'; resume.type = 'button';
-    pause.hidden = true; resume.hidden = true;
-    pause.addEventListener('click', pauseArchiveSearch);
-    resume.addEventListener('click', () => {
-      if (archive.job) runArchiveSearch(archive.job);
-    });
-    controls.append(pause, resume);
-    root.append(title, scope, summary, warning, list, controls);
-    // Usa a tela existente e não depende de alterações no HTML ou no segundo JS.
-    const host = $('people-view') || $('results-list').parentElement;
-    host.append(root);
-    archive.ui = {root, scope, summary, warning, list, pause, resume};
-    return archive.ui;
   }
 
   function archiveQuery(filters) {
@@ -80,104 +48,124 @@
     return {query, scope};
   }
 
+  function closeArchiveDetail() {
+    if (!archive.detailOpen) return;
+    archive.detailOpen = false;
+    closeDialog('person-dialog');
+    $('person-content').replaceChildren();
+  }
+
   function resetArchiveSearch() {
     const previous = archive.job;
     archive.job = null;
     if (previous && previous.controller) previous.controller.abort();
-    if (!archive.ui) return;
-    const ui = archive.ui;
-    ui.root.hidden = true;
-    ui.root.setAttribute('aria-busy', 'false');
-    ui.scope.textContent = '';
-    ui.summary.textContent = '';
-    ui.warning.textContent = '';
-    ui.warning.hidden = true;
-    ui.list.replaceChildren();
-    ui.pause.hidden = true;
-    ui.resume.hidden = true;
+    closeArchiveDetail();
   }
 
   function startArchiveSearch(filters) {
     resetArchiveSearch();
-    const ui = ensureArchiveUI();
     const {query, scope} = archiveQuery(filters);
-    const job = {filters: {...filters}, query, scope, cursor: 0, page: 0, upper: 0,
-      records: [], seen: new Set(), scanned: 0, candidates: 0, skipped: 0, gaps: 0,
-      lastGapEnd: 0, mode: 'unknown', indexState: null, checked: false, hasMore: true,
-      running: false, blocked: false, phase: 'idle', error: '', controller: null};
+    const job = {filters: {...filters}, query, scope, cursor: 0, page: 0, batches: 0,
+      records: [], gaps: 0, mode: 'unknown', indexState: null,
+      checked: false, hasMore: true, running: false, blocked: false,
+      phase: 'idle', error: '', controller: null};
     archive.job = job;
-    ui.root.hidden = false;
     if (!query) {
       job.blocked = true;
       job.hasMore = false;
       job.phase = 'invalid-query';
-      renderArchiveSearch(job);
+      job.error = scope;
+      renderUnifiedResults();
       return;
     }
     if (state.status && state.status.acervo && state.status.acervo.configured === false) {
       job.blocked = true;
+      job.hasMore = false;
       job.phase = 'unavailable';
       job.error = 'A consulta ao acervo não está configurada no servidor.';
-      renderArchiveSearch(job);
+      renderUnifiedResults();
       return;
     }
-    runArchiveSearch(job);
+    void runArchiveSearch(job);
   }
 
   function archiveCurrent(job, controller) {
     return archive.job === job && job.controller === controller && !controller.signal.aborted;
   }
 
-  function pauseArchiveSearch() {
-    const job = archive.job;
-    if (!job || !job.running) return;
-    const controller = job.controller;
-    job.controller = null;
-    job.running = false;
-    job.phase = 'paused';
-    if (controller) controller.abort();
-    renderArchiveSearch(job);
+  // Reutiliza o mesmo padrão visual dos resultados de pessoas.
+  // Não expande os campos de data_preview nem cria uma segunda lista.
+  function archiveRow(record, job) {
+    const card = node('article', 'person-card archive-result-row');
+    const avatar = node('div', 'person-avatar', 'AC');
+    avatar.setAttribute('aria-hidden', 'true');
+    const identity = node('div', 'person-identity');
+    identity.append(node('h3', 'person-name', 'Registro ' + archiveCount(record.id)),
+      node('p', 'person-document', 'Acervo · Fonte ' + String(record.source_id ?? record.source?.id ?? '—')));
+    const kind = fact('Tipo', record.type || 'Registro', record.table || '', 'person-phone');
+    const origin = fact('Origem', String(record.source?.path || record.table || 'Fonte do acervo').slice(0, 160), '', 'person-address');
+    const details = node('button', 'details-button', 'Ver detalhes');
+    details.type = 'button';
+    details.setAttribute('aria-label', 'Ver detalhes do registro ' + archiveCount(record.id) + ' do acervo');
+    details.addEventListener('click', () => {
+      if (archive.job === job && state.signedIn) showArchiveRecord(record, job.query);
+    });
+    card.append(avatar, identity, kind, origin, details);
+    return card;
   }
 
-  function renderArchiveSearch(job) {
-    if (archive.job !== job) return;
-    const ui = ensureArchiveUI();
-    ui.root.setAttribute('aria-busy', String(job.running));
-    ui.scope.textContent = job.scope;
-    const found = archiveCount(job.records.length) + ' registro(s) nesta página';
-    const examined = job.mode === 'indexed' ? archiveCount(job.candidates) + ' candidatos examinados no índice' :
-      archiveCount(job.scanned) + ' registros examinados';
-    const stats = ' · ' + found + ' · ' + examined + ' · ' + archiveCount(job.skipped) + ' linhas auxiliares ocultas';
-    const page = 'Página ' + archiveCount(job.page + 1);
-    if (job.phase === 'invalid-query') ui.summary.textContent = 'Busca no acervo não iniciada.';
-    else if (job.running) ui.summary.textContent = 'Pesquisando no acervo… · ' + page + stats;
-    else if (job.phase === 'complete') ui.summary.textContent = 'Busca no acervo concluída · ' + page + stats +
-      (job.records.length ? '' : ' · Nenhum registro exibível neste trecho.');
-    else if (job.phase === 'batch') ui.summary.textContent = page + stats + ' · Há mais resultados para consultar.';
-    else if (job.phase === 'paused') ui.summary.textContent = 'Busca no acervo pausada · ' + page + stats + ' · Pode haver mais resultados.';
-    else if (job.phase === 'error' || job.phase === 'unavailable') ui.summary.textContent = 'Consulta ao acervo interrompida · ' + page + stats;
-    else ui.summary.textContent = 'Preparando a busca no acervo…';
+  // Uma linha discreta, dentro de results-list, para avançar o cursor do acervo.
+  function archiveControlRow(job) {
     const warnings = [];
     if (job.error) warnings.push(job.error);
-    if (job.gaps) warnings.push('A consulta pulou ' + archiveCount(job.gaps) + ' intervalo(s). Os resultados podem estar incompletos.');
-    if (job.indexState === 'building' || job.indexState === 'partial') warnings.push('O índice do acervo ainda não está completo; os resultados abrangem somente a parte consultável.');
-    ui.warning.textContent = warnings.join(' ');
-    ui.warning.hidden = !warnings.length;
-    ui.pause.hidden = !job.running;
-    ui.resume.hidden = job.running || !job.query || !job.hasMore || job.blocked;
-    ui.resume.textContent = job.records.length >= ARCHIVE_PAGE_SIZE ? 'Próximos resultados do acervo' : 'Continuar busca no acervo';
+    if (job.gaps) warnings.push('Alguns intervalos não puderam ser lidos; resultados possivelmente incompletos.');
+    if (['building', 'partial'].includes(job.indexState)) warnings.push('Índice parcial.');
+    const partialFilters = Object.keys(job.filters).length > 1;
+    if (partialFilters && job.query) warnings.push('O acervo usa um termo textual; os demais filtros são exclusivos da base de pessoas.');
+    const canContinue = job.query && job.hasMore && !job.blocked;
+    if (!job.running && !canContinue && !warnings.length) return null;
+    const row = node('div', 'result-context archive-result-controls');
+    row.style.gridColumn = '1 / -1';
+    const status = node('span', '', job.running ? 'Pesquisando no acervo…' :
+      job.batches ? 'Acervo · lote ' + archiveCount(job.page + 1) + ' · ' + archiveCount(job.records.length) + ' registros.' : 'Acervo.');
+    status.setAttribute('role', 'status');
+    row.append(status);
+    if (warnings.length) row.append(node('span', 'result-context', ' ' + warnings.join(' ')));
+    if (canContinue && !job.running) {
+      const next = node('button', 'text-button', job.phase === 'error' ? 'Tentar novamente' : 'Mais resultados do acervo');
+      next.type = 'button';
+      next.addEventListener('click', () => { if (archive.job === job) void runArchiveSearch(job); });
+      row.append(next);
+    }
+    return row;
   }
 
-  function archiveAddGaps(job, ranges) {
-    if (!Array.isArray(ranges)) return;
-    for (const range of ranges) {
-      const first = archiveInteger(range && range.from_id);
-      const last = archiveInteger(range && range.to_id);
-      if (first === null || last === null || first < 1 || last < first) { job.gaps += 1; continue; }
-      if (last <= job.lastGapEnd) continue;
-      job.gaps += 1;
-      job.lastGapEnd = last;
-    }
+  function renderUnifiedResults() {
+    const fragment = document.createDocumentFragment();
+    const people = state.peopleLoading ? [] : state.people;
+    people.forEach(person => fragment.append(personCard(person)));
+    const job = archive.job;
+    const records = job ? job.records : [];
+    if (job) records.forEach(record => fragment.append(archiveRow(record, job)));
+    const controls = job ? archiveControlRow(job) : null;
+    if (controls) fragment.append(controls);
+    const hasRows = Boolean(people.length || records.length || controls);
+    $('results-list').replaceChildren(fragment);
+    $('results-list').hidden = !hasRows;
+    const searched = state.peopleSearched || Boolean(job);
+    $('results-toolbar').hidden = !searched;
+    $('results-title').textContent = 'Resultados da pesquisa';
+    const first = state.page * 25 + 1;
+    const last = first + people.length - 1;
+    const peopleSummary = state.peopleLoading ? 'Pessoas: buscando…' : state.peopleFailed ? 'Pessoas: consulta interrompida' :
+      people.length ? 'Pessoas: ' + numberFormat.format(first) + '–' + numberFormat.format(last) : 'Pessoas: 0';
+    const archiveSummary = job ? ' · Acervo: ' + (job.running ? 'buscando…' :
+      job.phase === 'invalid-query' || job.phase === 'unavailable' ? 'não consultado' :
+      job.phase === 'error' ? 'consulta interrompida' : archiveCount(records.length) + ' registro(s) neste lote') : '';
+    $('results-summary').textContent = peopleSummary + archiveSummary;
+    $('empty-state').hidden = !searched || state.peopleLoading || state.peopleFailed || hasRows;
+    $('pagination').hidden = state.peopleLoading || !(state.people.length || state.next || state.page > 0);
+    $('export-button').disabled = state.peopleLoading || !state.people.length;
   }
 
   function archiveBlock(job, message) {
@@ -235,24 +223,28 @@
     }
     return card;
   }
+  function showArchiveRecord(record, query) {
+    if (!state.signedIn) return;
+    if (state.detailController) state.detailController.abort();
+    state.detailController = null;
+    archive.detailOpen = true;
+    const title = node('h2', '', 'Registro ' + archiveCount(record.id) + ' do acervo');
+    title.id = 'person-title';
+    // O conteúdo expandido é montado somente ao clicar em Ver detalhes.
+    $('person-content').replaceChildren(title, archiveRecordCard(record, query));
+    openDialog('person-dialog');
+  }
+
   async function runArchiveSearch(job) {
     if (archive.job !== job || job.running || !job.hasMore || job.blocked || !job.query) return;
-    const ui = ensureArchiveUI();
-    if (job.records.length >= ARCHIVE_PAGE_SIZE) {
-      job.page += 1;
-      job.records = [];
-      job.seen = new Set();
-      ui.list.replaceChildren();
-    }
     const controller = new AbortController();
     job.controller = controller;
     job.running = true;
     job.phase = 'running';
     job.error = '';
-    renderArchiveSearch(job);
+    renderUnifiedResults();
     try {
       if (!job.checked) {
-        // Respeita a configuração do índice, como o segundo buscador original.
         const statusResponse = await call('fontes.status', {}, {signal: controller.signal});
         const status = await statusResponse.json();
         if (!archiveCurrent(job, controller)) return;
@@ -265,57 +257,45 @@
         }
         job.checked = true;
       }
-      let windows = 0;
-      while (archiveCurrent(job, controller) && job.hasMore && job.records.length < ARCHIVE_PAGE_SIZE && windows < ARCHIVE_WINDOWS_PER_RUN) {
-        const after = job.cursor;
-        const limit = ARCHIVE_PAGE_SIZE - job.records.length;
-        windows += 1;
-
-        // SEGUNDA BUSCA: mesmo endpoint e parâmetros do segundo JavaScript.
-        const response = await call('fontes.buscar', {q: job.query, after_id: after, limit}, {signal: controller.signal});
-        const result = await response.json();
-        if (!archiveCurrent(job, controller)) return;
-        if (job.mode === 'indexed' && result.mode !== 'indexed') {
-          archiveBlock(job, 'A resposta não corresponde à busca indexada configurada. A leitura completa não será iniciada.');
-        }
-        if (result.mode === 'indexed') {
-          job.mode = 'indexed';
-          job.indexState = result.index && result.index.state;
-          if (!ARCHIVE_INDEX_STATES.has(job.indexState)) archiveBlock(job, 'O índice do acervo não está disponível. Prepare o índice e inicie uma nova pesquisa.');
-        } else job.mode = 'scan';
-
-        const next = result.has_more ? archiveInteger(result.next_after_id) : null;
-        const position = archiveInteger(result.cursor_position);
-        const upper = archiveInteger(result.upper_id);
-        const fetched = Array.isArray(result.records) ? result.records : [];
-        if ((result.has_more && (next === null || next <= after || next !== position)) ||
-            position === null || position < after || upper === null || position > upper ||
-            fetched.length > limit || result.query !== job.query) {
-          archiveBlock(job, 'O servidor retornou um cursor inválido. Inicie uma nova pesquisa.');
-        }
-        setSignedIn(true);
-        let hidden = 0;
-        for (const record of fetched) {
-          if (hiddenArchiveRecord(record)) { hidden += 1; continue; }
-          if (job.seen.has(record.id)) continue;
-          job.seen.add(record.id);
-          job.records.push(record);
-          ui.list.append(archiveRecordCard(record, job.query));
-        }
-        const scanned = Number.isSafeInteger(result.scanned_rows) && result.scanned_rows > 0 ? result.scanned_rows : 0;
-        job.scanned += scanned;
-        job.candidates += Number.isSafeInteger(result.candidate_rows) && result.candidate_rows >= 0 ? result.candidate_rows : job.mode === 'indexed' ? scanned : 0;
-        job.skipped += (Number.isSafeInteger(result.skipped_rows) && result.skipped_rows > 0 ? result.skipped_rows : 0) + hidden;
-        archiveAddGaps(job, result.skipped_ranges);
-        job.cursor = result.has_more ? next : position;
-        job.upper = upper;
-        job.hasMore = Boolean(result.has_more);
-        renderArchiveSearch(job);
-        if (job.hasMore && job.records.length < ARCHIVE_PAGE_SIZE) await new Promise(resolve => setTimeout(resolve, 0));
-      }
+      const after = job.cursor;
+      // Apenas uma chamada de busca por lote. Sem while, sem leitura automática dos próximos IDs.
+      const response = await call('fontes.buscar', {q: job.query, after_id: after, limit: ARCHIVE_PAGE_SIZE}, {signal: controller.signal});
+      const result = await response.json();
       if (!archiveCurrent(job, controller)) return;
-      // Limita o trabalho automático para não varrer toda a base sem controle.
-      job.phase = !job.hasMore ? 'complete' : job.records.length >= ARCHIVE_PAGE_SIZE ? 'batch' : 'paused';
+      if (job.mode === 'indexed' && result.mode !== 'indexed') {
+        archiveBlock(job, 'A resposta não corresponde à busca indexada configurada. A leitura completa não será iniciada.');
+      }
+      if (result.mode === 'indexed') {
+        job.mode = 'indexed';
+        job.indexState = result.index && result.index.state;
+        if (!ARCHIVE_INDEX_STATES.has(job.indexState)) archiveBlock(job, 'O índice do acervo não está disponível. Prepare o índice e inicie uma nova pesquisa.');
+      } else job.mode = 'scan';
+      const next = result.has_more ? archiveInteger(result.next_after_id) : null;
+      const position = archiveInteger(result.cursor_position);
+      const upper = archiveInteger(result.upper_id);
+      const fetched = Array.isArray(result.records) ? result.records : [];
+      if ((result.has_more && (next === null || next <= after || next !== position)) ||
+          position === null || position < after || upper === null || position > upper ||
+          fetched.length > ARCHIVE_PAGE_SIZE || result.query !== job.query) {
+        archiveBlock(job, 'O servidor retornou um cursor inválido. Inicie uma nova pesquisa.');
+      }
+      setSignedIn(true);
+      const seen = new Set();
+      const records = [];
+      for (const record of fetched) {
+        if (hiddenArchiveRecord(record) || seen.has(record.id)) continue;
+        seen.add(record.id);
+        records.push(record);
+      }
+      // Substitui o lote anterior. O DOM e a memória não acumulam todos os resultados.
+      closeArchiveDetail();
+      job.records = records;
+      job.page = job.batches;
+      job.batches += 1;
+      job.gaps = Array.isArray(result.skipped_ranges) ? result.skipped_ranges.length : 0;
+      job.cursor = result.has_more ? next : position;
+      job.hasMore = Boolean(result.has_more);
+      job.phase = job.hasMore ? 'batch' : 'complete';
     } catch (error) {
       if (!archiveCurrent(job, controller) || error.name === 'AbortError') return;
       if (error.status === 401) {
@@ -323,12 +303,12 @@
         return;
       }
       job.phase = 'error';
-      job.error = error.message || 'Não foi possível consultar o acervo. Tente continuar a busca.';
+      job.error = error.message || 'Não foi possível consultar o acervo. Tente novamente.';
     } finally {
       if (archiveCurrent(job, controller)) {
         job.controller = null;
         job.running = false;
-        renderArchiveSearch(job);
+        renderUnifiedResults();
       }
     }
   }
@@ -336,6 +316,8 @@
   function clearPeopleResults() {
     state.filters = null;
     state.people = [];
+    state.peopleSearched = false;
+    state.peopleFailed = false;
     state.page = 0;
     state.next = null;
     state.history = [null];
@@ -344,6 +326,8 @@
     $('active-filters').hidden = true;
     $('results-toolbar').hidden = true;
     $('empty-state').hidden = true;
+    $('previous-button').disabled = true;
+    $('next-button').disabled = true;
   }
 
   function requireSearchLogin(filters) {
@@ -407,7 +391,20 @@
     state.signedIn = value;
     $('session-label').textContent = value ? 'Sair' : 'Entrar';
     $('session-button').setAttribute('aria-label', value ? 'Sair do Acervo' : 'Entrar no Acervo');
-    if (changed && !value) resetArchiveSearch();
+    if (changed && !value) {
+      state.generation += 1;
+      if (state.controller) state.controller.abort();
+      state.controller = null;
+      if (state.detailController) state.detailController.abort();
+      state.detailController = null;
+      if (state.exportController) state.exportController.abort();
+      resetArchiveSearch();
+      closeDialog('person-dialog');
+      closeDialog('export-dialog');
+      $('person-content').replaceChildren();
+      clearPeopleResults();
+      setLoading(false);
+    }
     if (changed) extensionListeners.session.forEach((listener) => listener(value));
   }
 
@@ -493,17 +490,14 @@
   }
 
   function setLoading(loading) {
+    state.peopleLoading = loading;
     $('search-button').disabled = loading;
     $('search-button').querySelector('.button-spinner').hidden = !loading;
     $('loading-state').hidden = !loading;
-    $('results-list').hidden = loading;
-    $('pagination').hidden = loading || !state.people.length;
-    $('export-button').disabled = loading;
     $('search-form').setAttribute('aria-busy', String(loading));
-    if (loading) {
-      $('empty-state').hidden = true;
-      $('live-status').textContent = 'Pesquisando. Aguarde um instante.';
-    }
+    if (loading) $('live-status').textContent = 'Pesquisando…';
+    // Uma API lenta não oculta os resultados que já chegaram da outra.
+    renderUnifiedResults();
   }
 
   function formatDocument(value) {
@@ -583,47 +577,43 @@
     const controller = new AbortController();
     state.controller = controller;
     showNotice('');
-    if (includeArchive) clearPeopleResults();
+    if (includeArchive) {
+      resetArchiveSearch();
+      clearPeopleResults();
+    }
+    state.peopleSearched = true;
+    state.peopleFailed = false;
+    state.filters = {...filters};
+    renderFilterChips(filters);
+    updateFilterCount();
     setLoading(true);
-    // Uma pesquisa nova dispara ambas as consultas, sem bloquear uma pela outra.
+    // A busca de pessoas e o primeiro lote do acervo começam independentemente.
     if (includeArchive) startArchiveSearch(filters);
     try {
-      // PRIMEIRA BUSCA: preservada com os filtros e a paginação originais.
       const response = await call('pessoas.buscar', {filters, limit: 25, cursor}, {signal: controller.signal});
       const result = await response.json();
-      if (generation !== state.generation) return;
+      if (generation !== state.generation || controller.signal.aborted) return;
       setSignedIn(true);
-      state.filters = {...filters};
       state.people = Array.isArray(result.people) ? result.people : [];
-      state.next = result.next_cursor || null;
+      state.next = result.has_more ? result.next_cursor || null : null;
       state.page = page;
       if (page === 0) state.history = [null];
       else state.history[page] = cursor;
-      const fragment = document.createDocumentFragment();
-      state.people.forEach((person) => fragment.append(personCard(person)));
-      $('results-list').replaceChildren(fragment);
-      $('results-toolbar').hidden = false;
-      $('empty-state').hidden = state.people.length !== 0;
-      const first = page * 25 + 1;
-      const last = first + state.people.length - 1;
-      $('results-summary').textContent = state.people.length ? 'Exibindo ' + numberFormat.format(first) + '–' + numberFormat.format(last) + ' · Agrupado por documento' : 'Nenhuma pessoa corresponde a esta pesquisa.';
-      $('results-title').textContent = state.people.length === 1 ? 'Pessoa encontrada' : 'Pessoas encontradas';
       $('page-label').textContent = 'Página ' + numberFormat.format(page + 1);
       $('previous-button').disabled = page === 0;
-      $('next-button').disabled = !result.has_more || !state.next;
-      $('export-button').disabled = !state.people.length;
-      renderFilterChips(filters);
-      updateFilterCount();
-      $('live-status').textContent = state.people.length ? state.people.length + (state.people.length === 1 ? ' pessoa nesta página.' : ' pessoas nesta página.') : 'Nenhuma pessoa encontrada na base de pessoas. Confira também os registros do acervo.';
+      $('next-button').disabled = !state.next;
+      $('live-status').textContent = state.people.length ? state.people.length + ' pessoa(s) nesta página.' : 'Nenhuma pessoa encontrada na base de pessoas.';
     } catch (error) {
       if (error.name === 'AbortError' || generation !== state.generation) return;
       if (error.status === 401) requireSearchLogin(filters);
-      else showNotice(error.message || 'Não foi possível pesquisar. Confira sua conexão.');
+      else {
+        state.peopleFailed = true;
+        showNotice(error.message || 'Não foi possível pesquisar. Confira sua conexão.');
+      }
     } finally {
       if (generation === state.generation) {
         state.controller = null;
         setLoading(false);
-        $('export-button').disabled = !state.people.length;
       }
     }
   }
@@ -635,6 +625,8 @@
     state.controller = null;
     state.filters = null;
     state.people = [];
+    state.peopleSearched = false;
+    state.peopleFailed = false;
     state.page = 0;
     state.next = null;
     state.history = [null];
@@ -644,6 +636,8 @@
     $('active-filters').hidden = true;
     $('results-toolbar').hidden = true;
     $('empty-state').hidden = true;
+    $('previous-button').disabled = true;
+    $('next-button').disabled = true;
     showNotice('');
     setLoading(false);
     updateFilterCount();
@@ -713,6 +707,7 @@
   }
 
   async function showPerson(documento) {
+    archive.detailOpen = false;
     if (state.detailController) state.detailController.abort();
     const controller = new AbortController();
     state.detailController = controller;
@@ -727,7 +722,7 @@
       setSignedIn(true);
       renderPerson(result.person || result);
     } catch (error) {
-      if (error.name === 'AbortError') return;
+      if (error.name === 'AbortError' || state.detailController !== controller) return;
       if (error.status === 401) {
         closeDialog('person-dialog');
         requireLogin(() => showPerson(documento));
@@ -818,6 +813,7 @@
   $('filter-toggle').addEventListener('click', () => toggleFilters());
   $('clear-button').addEventListener('click', resetSearch);
   $('adjust-filters').addEventListener('click', () => { toggleFilters(true); $('filter-documento').focus(); });
+  $('pagination').setAttribute('aria-label', 'Paginação da base de pessoas');
   $('next-button').addEventListener('click', () => { if (state.next && state.filters) search({...state.filters}, state.next, state.page + 1, false); });
   $('previous-button').addEventListener('click', () => { if (state.page > 0 && state.filters) search({...state.filters}, state.history[state.page - 1], state.page - 1, false); });
   $('about-button').addEventListener('click', () => openDialog('about-dialog'));
@@ -871,7 +867,12 @@
   });
 
   $('login-dialog').addEventListener('close', () => { $('access-key').value = ''; if (state.loginController) state.loginController.abort(); state.pending = null; });
-  $('person-dialog').addEventListener('close', () => { if (state.detailController) state.detailController.abort(); });
+  $('person-dialog').addEventListener('close', () => {
+    if ($('person-dialog').open) return;
+    if (state.detailController) state.detailController.abort();
+    archive.detailOpen = false;
+    $('person-content').replaceChildren();
+  });
   $('export-dialog').addEventListener('close', () => { if (state.exportController) state.exportController.abort(); });
   $('export-button').addEventListener('click', () => { if (!state.filters || !state.people.length) return; $('export-error').hidden = true; exportSettings(); openDialog('export-dialog'); });
   $('export-form').addEventListener('change', exportSettings);
