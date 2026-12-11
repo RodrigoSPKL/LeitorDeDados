@@ -1,3 +1,10 @@
+
+
+
+
+
+
+
 (() => {
   'use strict';
 
@@ -18,7 +25,6 @@
   // Exportações além do lote carregado exigem uma capacidade explicitamente
   // autorizada pelo backend. Não se percorrem os cursores de busca para exportar.
   const EXPORT_ACTION = 'resultados.exportar';
-  const EXPORT_PRESETS = [10, 25, 50, 100, 250, 500, 1000, 5000, 10000];
 
   function archiveCount(value) {
     return Number.isSafeInteger(value) && value >= 0 ? numberFormat.format(value) : '—';
@@ -800,6 +806,44 @@
     return {max, allowAll: config.allow_all === true};
   }
 
+  // Substitui o select original por um campo numérico e uma opção de
+  // exportação integral da pesquisa autorizada. Não exige mudanças no HTML.
+  function ensureExportQuantityControls() {
+    let quantity = $('export-limit');
+    let all = $('export-all-results');
+    if (quantity.tagName.toLowerCase() === 'select') {
+      const input = node('input', quantity.className);
+      input.id = quantity.id;
+      input.name = quantity.name || 'export-limit';
+      input.type = 'number';
+      input.min = '1';
+      input.step = '1';
+      input.inputMode = 'numeric';
+      input.placeholder = 'Digite a quantidade';
+      input.setAttribute('aria-label', 'Quantidade de registros');
+      input.setAttribute('aria-describedby', 'export-scope');
+      input.style.width = '100%';
+      quantity.replaceWith(input);
+      quantity = input;
+    }
+    if (!all) {
+      const label = node('label', 'export-all-choice');
+      label.style.display = 'flex';
+      label.style.alignItems = 'center';
+      label.style.gap = '0.5rem';
+      label.style.marginTop = '0.75rem';
+      all = node('input', '');
+      all.id = 'export-all-results';
+      all.type = 'checkbox';
+      all.name = 'export-all-results';
+      all.setAttribute('aria-describedby', 'export-scope');
+      label.append(all, node('span', '', 'Todos os resultados da pesquisa (100%)'));
+      const anchor = quantity.closest('label') || quantity;
+      anchor.insertAdjacentElement('afterend', label);
+    }
+    return {quantity, all};
+  }
+
   function exportSettings() {
     const format = $('export-form').querySelector('input[name="export-format"]:checked')?.value === 'pdf' ? 'pdf' : 'xlsx';
     const peopleCount = state.people.length;
@@ -809,48 +853,40 @@
     const warning = Boolean(state.peopleFailed || archive.job?.phase === 'error' || archive.job?.blocked || archive.job?.gaps ||
       ['building', 'partial'].includes(archive.job?.indexState));
     const capability = serverExportCapability(format);
-    const limitSelect = $('export-limit');
-    const previous = limitSelect.value;
-    const options = [];
-    const add = (value, text, disabled = false) => {
-      const option = node('option', '', text);
-      option.value = String(value); option.disabled = disabled; options.push(option);
-    };
-    // Todas as quantidades do lote atual podem ser selecionadas; a ordem é a
-    // mesma da lista na tela. Não são feitas novas consultas para estas opções.
-    for (let i = 1; i < total; i++) add(i, numberFormat.format(i) + ' registro(s) exibido(s)');
-    add('visible-all', 'Todos os ' + numberFormat.format(total) + ' registros exibidos', total === 0);
-    if (capability && partial) {
-      const sizes = [...new Set([...EXPORT_PRESETS, capability.max])].sort((a,b) => a-b);
-      for (const size of sizes) {
-        if (size <= capability.max) add('server:' + size, 'Até ' + numberFormat.format(size) + ' registros da pesquisa (servidor)');
-      }
+    const {quantity, all} = ensureExportQuantityControls();
+    const raw = quantity.value.trim();
+    const requested = /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) && Number(raw) >= 1 ? Number(raw) : null;
+    // Quando o usuário pede todos, não confundir a página exibida com o total
+    // da pesquisa. Se todas as respostas já estiverem completas, exportar localmente.
+    const remote = all.checked ? partial || warning : requested !== null && requested > total && (partial || warning);
+    const limit = all.checked ? (remote ? null : total) : requested === null ? null : remote ? requested : Math.min(requested, total);
+    const valid = all.checked ? (remote ? Boolean(capability?.allowAll) : total > 0) :
+      requested !== null && (remote ? Boolean(capability && requested <= capability.max) : limit > 0);
+    let message;
+    if (!all.checked && requested === null) {
+      message = 'Digite uma quantidade inteira maior que zero.';
+    } else if (remote && !capability) {
+      message = 'O servidor ainda não disponibiliza a exportação completa das duas bases. ' +
+        'É necessário implementar e autorizar resultados.exportar no backend. Nenhum download parcial será iniciado para esta opção.';
+    } else if (remote && all.checked && !capability.allowAll) {
+      message = 'A sua sessão não possui autorização para exportar todos os resultados neste formato.';
+    } else if (remote && !all.checked && requested > capability.max) {
+      message = 'O limite autorizado pelo servidor neste formato é ' + numberFormat.format(capability.max) + ' registro(s).';
+    } else if (remote) {
+      message = 'Exportação das duas bases no servidor: ' + (all.checked ? 'todos os resultados autorizados' : 'até ' + numberFormat.format(limit) + ' registro(s)') +
+        ' correspondentes à pesquisa atual, desde o início. A quantidade final depende dos resultados disponíveis e das permissões da sessão.';
+    } else {
+      message = 'Exportação de ' + numberFormat.format(limit || 0) + ' registro(s) ' + (all.checked ? 'da pesquisa concluída' : 'do lote exibido, na ordem da lista') + '. ' +
+        numberFormat.format(peopleCount) + ' pessoa(s) e ' + numberFormat.format(recordsCount) + ' registro(s) do acervo carregados.';
+      if (!all.checked && requested > total) message += ' A pesquisa encontrou menos registros que a quantidade solicitada.';
     }
-    if (partial || warning) {
-      const allowed = Boolean(capability?.allowAll);
-      add('server:all', allowed ? 'Todos os resultados da pesquisa (servidor)' :
-        'Todos os resultados da pesquisa (requer autorização do servidor)', !allowed);
-    }
-    limitSelect.replaceChildren(...options);
-    const previousValid = options.some(option => option.value === previous && !option.disabled);
-    limitSelect.value = previousValid ? previous : 'visible-all';
-    const selected = limitSelect.value;
-    const remote = selected.startsWith('server:');
-    const limit = selected === 'visible-all' ? total : selected === 'server:all' ? null :
-      Number(remote ? selected.slice(7) : selected);
-    const valid = remote ? Boolean(capability && (limit === null ? capability.allowAll :
-      Number.isSafeInteger(limit) && limit >= 1 && limit <= capability.max)) :
-      Number.isSafeInteger(limit) && limit >= 1 && limit <= total;
-    const countLabel = limit === null ? 'todos os resultados autorizados' : 'até ' + numberFormat.format(limit) + ' registro(s)';
-    $('export-scope').textContent = remote ?
-      'Exportação no servidor: ' + countLabel + ' da pesquisa atual, desde o início, reunindo as duas bases conforme as permissões e os limites do servidor.' :
-      'Exportação de ' + numberFormat.format(limit || 0) + ' registro(s) já exibido(s), na ordem da lista. ' +
-      numberFormat.format(peopleCount) + ' pessoa(s) e ' + numberFormat.format(recordsCount) + ' registro(s) do acervo disponíveis neste lote.' +
-      (partial ? ' Há outros lotes; a exportação de toda a pesquisa requer suporte do servidor.' : '') +
-      (warning ? ' Atenção: uma das consultas pode estar incompleta ou indisponível.' : '');
-    if (remote && warning) $('export-scope').textContent += ' Atenção: a pesquisa atual possui avisos; o servidor deve informar se o resultado completo está disponível.';
+    if (warning) message += ' Atenção: uma das consultas apresenta avisos de disponibilidade ou cobertura do índice.';
+    $('export-scope').textContent = message;
     const busy = Boolean(state.exportController);
-    limitSelect.disabled = busy || !canExportResults();
+    quantity.disabled = busy || all.checked || !canExportResults();
+    quantity.required = !all.checked;
+    quantity.setAttribute('aria-invalid', String(!all.checked && !valid));
+    all.disabled = busy || !canExportResults();
     for (const input of $('export-form').querySelectorAll('input[name="export-format"]')) input.disabled = busy;
     $('export-submit').textContent = busy ? 'Preparando arquivo…' : 'Baixar ' + (format === 'pdf' ? 'PDF' : 'Excel');
     $('export-submit').disabled = busy || !valid || !canExportResults();
@@ -1164,7 +1200,17 @@
     $('person-content').replaceChildren();
   });
   $('export-dialog').addEventListener('close', () => { if (!$('export-dialog').open && state.exportController) state.exportController.abort(); });
-  $('export-button').addEventListener('click', () => { if (!canExportResults()) return; $('export-error').hidden = true; exportSettings(); $('export-limit').value = 'visible-all'; exportSettings(); openDialog('export-dialog'); void refreshExportCapability(); });
+  $('export-button').addEventListener('click', () => {
+    if (!canExportResults()) return;
+    $('export-error').hidden = true;
+    const {quantity, all} = ensureExportQuantityControls();
+    all.checked = false;
+    quantity.value = String(Math.max(1, state.people.length + (archive.job?.records.length || 0)));
+    exportSettings();
+    openDialog('export-dialog');
+    void refreshExportCapability();
+  });
+  $('export-form').addEventListener('input', exportSettings);
   $('export-form').addEventListener('change', exportSettings);
   $('export-form').addEventListener('submit', (event) => { event.preventDefault(); exportResults(); });
 
