@@ -139,9 +139,9 @@ class AcervoPortalApiTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["host"], "127.0.0.1")
             self.assertFalse(run.call_args.kwargs["access_log"])
             with TestClient(app) as client:
-                self.assertEqual(client.get("/web/portal/status").json()["state"], "disabled")
-                client.post("/web/portal/session", json={"api_key": key.read_text().strip()})
-                self.assertEqual(client.get("/web/portal/acervo/status").json()["state"], "missing")
+                self.assertEqual(client.post("/web/portal", json={"acao":"status"}).json()["state"], "disabled")
+                client.post("/web/portal", json={"acao":"auth.entrar","dados":{"api_key":key.read_text().strip()}})
+                self.assertEqual(client.post("/web/portal", json={"acao":"fontes.status"}).json()["state"], "missing")
             self.assertFalse(database.exists())
 
 

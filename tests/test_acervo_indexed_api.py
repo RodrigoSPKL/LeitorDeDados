@@ -120,16 +120,16 @@ class AcervoIndexedApiTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["host"], "127.0.0.1")
             with TestClient(run.call_args.args[0]) as client:
                 key = (Path(folder) / "key").read_text().strip()
-                client.post("/web/portal/session", json={"api_key": key})
-                self.assertEqual(client.get("/web/portal/acervo/status").json()["search_index"]["state"], "ready")
-                web = client.post("/web/portal/acervo/search", json={"q": "FICTITIOUS"})
+                client.post("/web/portal", json={"acao":"auth.entrar","dados":{"api_key":key}})
+                self.assertEqual(client.post("/web/portal", json={"acao":"fontes.status"}).json()["search_index"]["state"], "ready")
+                web = client.post("/web/portal", json={"acao":"fontes.buscar","dados":{"q":"FICTITIOUS"}})
                 self.assertEqual(web.status_code, 200)
                 self.assertEqual(web.json()["mode"], "indexed")
                 integration_key = (Path(folder) / "key-api").read_text().strip()
                 self.assertNotEqual(integration_key, key)
                 headers = {"X-API-Key": integration_key}
-                self.assertEqual(client.post("/api/portal/session", json={}, headers=headers).status_code, 200)
-                native = client.post("/api/portal/acervo/search", json={"q": "FICTITIOUS"}, headers=headers)
+                self.assertEqual(client.post("/api/portal", json={"acao":"auth.entrar","dados":{}}, headers=headers).status_code, 200)
+                native = client.post("/api/portal", json={"acao":"fontes.buscar","dados":{"q":"FICTITIOUS"}}, headers=headers)
                 self.assertEqual(native.status_code, 200)
                 self.assertEqual(native.json()["records"], web.json()["records"])
 

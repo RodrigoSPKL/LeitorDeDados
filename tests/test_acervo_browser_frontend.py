@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
+from leitor_dados.portal_api_helper import OPERATIONS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +26,8 @@ HARNESS = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const [portalPath, archivePath, idsJSON, mode] = process.argv.slice(2);
+const [portalPath, archivePath, idsJSON, mode, operationsJSON] = process.argv.slice(2);
+const operations = JSON.parse(operationsJSON);
 const all = [];
 class Element {
   constructor(id = '') {
@@ -137,8 +139,14 @@ const context = {
     return setTimeout(callback, delay);
   },
   fetch: async (path, options = {}) => {
-    assert.ok(path.startsWith('/web/portal/'), 'The browser must use only its BFF');
-    path = path.replace('/web/portal/', '/api/portal/');
+    assert.equal(path, '/web/portal', 'Every browser operation must use its common BFF');
+    assert.equal(options.method, 'POST');
+    const envelope = JSON.parse(options.body);
+    assert.deepEqual(Object.keys(envelope).sort(), ['acao', 'dados']);
+    const operation = operations[envelope.acao];
+    assert.ok(operation, 'Known operation');
+    path = operation.path;
+    options = {...options, method: operation.method, body: JSON.stringify(envelope.dados)};
     const body = options.body ? JSON.parse(options.body) : null;
     calls.push({path, body, signal: options.signal, method: options.method});
     if (path === '/api/portal/status') return ok({state: ['disabled', 'service-ready'].includes(mode) ? 'ready' :
@@ -252,6 +260,8 @@ async function waitFor(predicate) {
   throw Error('Timed out waiting for sequential browser activity');
 }
 (async () => {
+  const helperPath = portalPath.replace(/portal\.js$/, 'api-helper.js');
+  vm.runInNewContext(fs.readFileSync(helperPath, 'utf8'), context, {filename: helperPath});
   vm.runInNewContext(fs.readFileSync(portalPath, 'utf8'), context, {filename: portalPath});
   vm.runInNewContext(fs.readFileSync(archivePath, 'utf8'), context, {filename: archivePath});
   await settle();
@@ -699,7 +709,8 @@ class AcervoBrowserFrontendTests(unittest.TestCase):
         parser.feed((STATIC / "portal.html").read_text(encoding="utf-8"))
         self.assertEqual(len(parser.ids), len(set(parser.ids)), "IDs HTML devem ser únicos")
         completed = subprocess.run([NODE, "-", str(STATIC / "portal.js"), str(STATIC / "acervo.js"),
-                                    json.dumps(parser.ids), mode], input=HARNESS, capture_output=True,
+                                    json.dumps(parser.ids), mode,
+                                    json.dumps({name: {'path': op.path, 'method': op.method} for name, op in OPERATIONS.items()})], input=HARNESS, capture_output=True,
                                    text=True, encoding="utf-8", timeout=15)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 

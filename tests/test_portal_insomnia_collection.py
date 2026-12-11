@@ -41,17 +41,19 @@ class PortalInsomniaCollectionTests(unittest.TestCase):
             self.assertTrue(url.startswith(values['base_url'] + '/'))
             self.assertNotIn('?', url)
             path = url[len(values['base_url']):]
+            self.assertEqual(path, '/api/portal')
+            self.assertEqual(request['method'], 'POST')
             options = {}
             if 'body' in request:
                 self.assertIn({'key': 'Content-Type', 'value': 'application/json'}, request['header'])
                 options['json'] = json.loads(render(request['body']['raw']))
             return client.request(request['method'], path, headers={auth['key']: render(auth['value'])}, **options)
 
-        sign_in = next(r for r in requests if r['method'] == 'POST' and r['url'].endswith('/session'))
-        sign_out = next(r for r in requests if r['method'] == 'DELETE')
+        action = lambda r: json.loads(r['body']['raw'])['acao']
+        sign_in = next(r for r in requests if action(r) == 'auth.entrar')
+        sign_out = next(r for r in requests if action(r) == 'auth.sair')
         examples = [r for r in requests if r is not sign_in and r is not sign_out]
-        private = [r for r in examples if r['url'].split('{{base_url}}')[-1]
-                   not in {'/health/live', '/api/portal/status'}]
+        private = [r for r in examples if action(r) not in {'saude', 'status'}]
         archive, persons = FakeIndexedAcervo(), people.FakeSearch()
         app = create_portal_gateway(api_key=people.KEY, integration_key=values['api_key'],
                                     store=persons, acervo_store=archive)
@@ -69,7 +71,8 @@ class PortalInsomniaCollectionTests(unittest.TestCase):
                     response = call(client, request)
                     self.assertEqual(response.status_code, 200, response.text[:100] if response.status_code != 200 else '')
                     self.assertEqual(response.headers['cache-control'], 'no-store')
-            self.assertFalse(client.get('/api/portal/status', headers={'X-API-Key': values['api_key']}).json()['auth_required'])
+            self.assertFalse(client.post('/api/portal', json={'acao':'status','dados':{}},
+                                         headers={'X-API-Key': values['api_key']}).json()['auth_required'])
             self.assertTrue(any(item[0] == 'global_search' for item in archive.calls))
             self.assertTrue(persons.calls)
             self.assertEqual(call(client, sign_out).status_code, 200)

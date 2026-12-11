@@ -1,22 +1,50 @@
 {
   "info": {
     "name": "Leitor de Dados - Pessoas e Acervo",
-    "description": "Duas APIs no mesmo portal, protegidas por X-API-Key. Configure api_key com a chave de integracao portal-api.key, diferente da chave do site portal.key. Envie primeiro 01 - Entrar; mantenha o cookie recebido e o cabecalho em todas as chamadas. A chave deste arquivo esta vazia. Os exemplos de consulta sao ficticios.",
+    "description": "Rota unica POST /api/portal: envie acao e dados. Configure X-API-Key com portal-api.key e envie auth.entrar antes das consultas. Site e API mantem chaves e sessoes separadas. Esta colecao usa apenas exemplos ficticios e chave vazia.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
     "type": "apikey",
     "apikey": [
-      {"key": "key", "value": "X-API-Key", "type": "string"},
-      {"key": "value", "value": "{{api_key}}", "type": "string"},
-      {"key": "in", "value": "header", "type": "string"}
+      {
+        "key": "key",
+        "value": "X-API-Key",
+        "type": "string"
+      },
+      {
+        "key": "value",
+        "value": "{{api_key}}",
+        "type": "string"
+      },
+      {
+        "key": "in",
+        "value": "header",
+        "type": "string"
+      }
     ]
   },
   "variable": [
-    {"key": "base_url", "value": "http://127.0.0.1:18080", "type": "string"},
-    {"key": "api_key", "value": "", "type": "string"},
-    {"key": "documento", "value": "00000000001", "type": "string"},
-    {"key": "consulta", "value": "EXEMPLO FICTICIO", "type": "string"}
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:18080",
+      "type": "string"
+    },
+    {
+      "key": "api_key",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "documento",
+      "value": "00000000001",
+      "type": "string"
+    },
+    {
+      "key": "consulta",
+      "value": "EXEMPLO FICTICIO",
+      "type": "string"
+    }
   ],
   "item": [
     {
@@ -24,25 +52,95 @@
       "item": [
         {
           "name": "00 - Servidor ativo",
-          "request": {"method": "GET", "header": [], "url": "{{base_url}}/health/live", "description": "Confirma somente que o servidor HTTP esta ativo; nao verifica os indices."}
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao saude. Confirma somente que o servidor HTTP esta ativo; nao verifica os indices.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"saude\",\n  \"dados\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
         },
         {
           "name": "01 - Entrar",
           "request": {
             "method": "POST",
-            "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/session",
-            "description": "Use Auth herdada da colecao: API Key X-API-Key com a chave portal-api.key. Corpo JSON vazio. O backend autentica internamente e retorna o cookie. Mantenha o cabecalho e o cookie nas proximas chamadas. A chave do site nao e enviada por este cliente."
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"auth.entrar\",\n  \"dados\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao auth.entrar. Use Auth herdada da colecao: API Key X-API-Key com a chave portal-api.key. Corpo JSON vazio. O backend autentica internamente e retorna o cookie. Mantenha o cabecalho e o cookie nas proximas chamadas. A chave do site nao e enviada por este cliente."
           }
         },
         {
           "name": "02 - Estado das APIs e sessao",
-          "request": {"method": "GET", "header": [], "url": "{{base_url}}/api/portal/status", "description": "Depois do login, auth_required deve ser false. state descreve a pesquisa de pessoas; acervo.configured informa a configuracao da outra API."}
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao status. Depois do login, auth_required deve ser false. state descreve a pesquisa de pessoas; acervo.configured informa a configuracao da outra API.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"status\",\n  \"dados\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
         },
         {
           "name": "99 - Sair",
-          "request": {"method": "DELETE", "header": [], "url": "{{base_url}}/api/portal/session", "description": "Encerra a sessao deste cliente. Depois sera necessario enviar Entrar novamente."}
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao auth.sair. Encerra a sessao deste cliente. Depois sera necessario enviar Entrar novamente.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"auth.sair\",\n  \"dados\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -52,42 +150,116 @@
         {
           "name": "Pesquisar por documento",
           "request": {
-            "method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"filters\": {\"documento\": \"{{documento}}\"},\n  \"limit\": 10,\n  \"cursor\": null\n}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/search",
-            "description": "Documento ficticio no exemplo. Para continuar, copie next_cursor da resposta para cursor e preserve os filtros."
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"pessoas.buscar\",\n  \"dados\": {\n    \"filters\": {\n      \"documento\": \"{{documento}}\"\n    },\n    \"limit\": 10,\n    \"cursor\": null\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao pessoas.buscar. Documento ficticio no exemplo. Para continuar, copie next_cursor da resposta para cursor e preserve os filtros."
           }
         },
         {
           "name": "Pesquisar por texto",
           "request": {
-            "method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"filters\": {\"q\": \"{{consulta}}\"},\n  \"limit\": 10,\n  \"cursor\": null\n}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/search"
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"pessoas.buscar\",\n  \"dados\": {\n    \"filters\": {\n      \"q\": \"{{consulta}}\"\n    },\n    \"limit\": 10,\n    \"cursor\": null\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao pessoas.buscar. "
           }
         },
         {
           "name": "Detalhes por documento",
           "request": {
-            "method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"documento\": \"{{documento}}\"\n}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/person"
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"pessoas.detalhes\",\n  \"dados\": {\n    \"documento\": \"{{documento}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao pessoas.detalhes. "
           }
         },
         {
           "name": "Exportar pessoas em Excel",
           "request": {
-            "method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"format\": \"xlsx\",\n  \"filters\": {\"documento\": \"{{documento}}\"},\n  \"limit\": 10\n}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/export", "description": "Retorna um arquivo XLSX, nao JSON. Salve a resposta como arquivo. Exporta a base de pessoas, nao o acervo bruto."
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"pessoas.exportar\",\n  \"dados\": {\n    \"format\": \"xlsx\",\n    \"filters\": {\n      \"documento\": \"{{documento}}\"\n    },\n    \"limit\": 10\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao pessoas.exportar. Retorna um arquivo XLSX, nao JSON. Salve a resposta como arquivo. Exporta a base de pessoas, nao o acervo bruto."
           }
         },
         {
           "name": "Exportar pessoas em PDF",
           "request": {
-            "method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"format\": \"pdf\",\n  \"filters\": {\"documento\": \"{{documento}}\"},\n  \"limit\": 10\n}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/export", "description": "Retorna um arquivo PDF, nao JSON. Salve a resposta como arquivo."
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"pessoas.exportar\",\n  \"dados\": {\n    \"format\": \"pdf\",\n    \"filters\": {\n      \"documento\": \"{{documento}}\"\n    },\n    \"limit\": 10\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao pessoas.exportar. Retorna um arquivo PDF, nao JSON. Salve a resposta como arquivo."
           }
         }
       ]
@@ -97,38 +269,117 @@
       "item": [
         {
           "name": "Estado do acervo e do indice",
-          "request": {"method": "GET", "header": [], "url": "{{base_url}}/api/portal/acervo/status", "description": "Consulte search_index.state e os contadores de cobertura. Um indice building ou partial pesquisa apenas a parte disponivel."}
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao fontes.status. Consulte search_index.state e os contadores de cobertura. Um indice building ou partial pesquisa apenas a parte disponivel.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"fontes.status\",\n  \"dados\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
         },
         {
           "name": "Listar fontes",
           "request": {
-            "method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"q\": \"\",\n  \"after_id\": 0,\n  \"limit\": 10\n}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/acervo/sources", "description": "Use um id de sources da resposta na consulta de registros. Quando has_more for true, use next_after_id para continuar."
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"fontes.listar\",\n  \"dados\": {\n    \"q\": \"\",\n    \"after_id\": 0,\n    \"limit\": 10\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao fontes.listar. Use um id de sources da resposta na consulta de registros. Quando has_more for true, use next_after_id para continuar."
           }
         },
         {
           "name": "Ler registros de uma fonte",
           "request": {
-            "method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"source_id\": 1,\n  \"after_id\": 0,\n  \"limit\": 10\n}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/acervo/records", "description": "Troque source_id pelo id retornado em Listar fontes. A resposta inclui previas e informa quando ha truncamento."
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"fontes.registros\",\n  \"dados\": {\n    \"source_id\": 1,\n    \"after_id\": 0,\n    \"limit\": 10\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao fontes.registros. Troque source_id pelo id retornado em Listar fontes. A resposta inclui previas e informa quando ha truncamento."
           }
         },
         {
           "name": "Buscar dentro de uma fonte",
           "request": {
-            "method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"source_id\": 1,\n  \"q\": \"{{consulta}}\",\n  \"after_id\": 0,\n  \"limit\": 10\n}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/acervo/records", "description": "Busca por trechos da fonte. Uma resposta vazia com has_more=true exige continuar a consulta usando next_after_id."
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"fontes.registros\",\n  \"dados\": {\n    \"source_id\": 1,\n    \"q\": \"{{consulta}}\",\n    \"after_id\": 0,\n    \"limit\": 10\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao fontes.registros. Busca por trechos da fonte. Uma resposta vazia com has_more=true exige continuar a consulta usando next_after_id."
           }
         },
         {
           "name": "Buscar em todas as fontes indexadas",
           "request": {
-            "method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"q\": \"{{consulta}}\",\n  \"after_id\": 0,\n  \"limit\": 10\n}", "options": {"raw": {"language": "json"}}},
-            "url": "{{base_url}}/api/portal/acervo/search", "description": "Usa o indice existente. Texto literal de pelo menos tres caracteres. Para continuar, preserve q e use next_after_id quando has_more=true; cada resposta e uma janela limitada de candidatos, nao uma leitura completa do acervo."
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"acao\": \"fontes.buscar\",\n  \"dados\": {\n    \"q\": \"{{consulta}}\",\n    \"after_id\": 0,\n    \"limit\": 10\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/portal",
+            "description": "Operacao fontes.buscar. Usa o indice existente. Texto literal de pelo menos tres caracteres. Para continuar, preserve q e use next_after_id quando has_more=true; cada resposta e uma janela limitada de candidatos, nao uma leitura completa do acervo."
           }
         }
       ]

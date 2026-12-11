@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from .portal_api import COOKIE, PORTAL_HEADERS, PortalBodyLimit, create_portal_app
+from .portal_api_helper import decode_call
 
 
 WEB_PREFIX = '/web/portal'
@@ -59,7 +60,7 @@ def create_portal_gateway(*, api_key, integration_key, **options):
                     or origin and origin != str(request.base_url).rstrip('/')):
                 return JSONResponse({'detail': 'Origem da solicitação não permitida.'},
                                     status_code=403, headers=PORTAL_HEADERS)
-        if request.url.path.startswith(API_PREFIX + '/'):
+        if request.url.path == API_PREFIX or request.url.path.startswith(API_PREFIX + '/'):
             keys = request.headers.getlist('x-api-key')
             if (len(keys) != 1 or len(keys[0]) > 512
                     or not secrets.compare_digest(keys[0].encode(), integration_key.encode())):
@@ -69,11 +70,12 @@ def create_portal_gateway(*, api_key, integration_key, **options):
         response.headers.update(PORTAL_HEADERS)
         return response
 
-    async def relay(request, path, *, web=False, integration=False):
-        body = await request.body()
+    async def relay(request, path, *, web=False, integration=False, method=None, body=None):
+        method = method or request.method
+        body = await request.body() if body is None else body
         # An integration client proves its independent credential at the gateway.
         # The master web-login secret is supplied only by this backend.
-        if integration and path == API_PREFIX + '/session' and request.method == 'POST':
+        if integration and path == API_PREFIX + '/session' and method == 'POST':
             body = json.dumps({'api_key': api_key}).encode()
         headers = [(key, value) for key, value in request.scope['headers']
                    if key in {b'host', b'content-type', b'origin', b'sec-fetch-site'}]
@@ -81,7 +83,7 @@ def create_portal_gateway(*, api_key, integration_key, **options):
         if token and _TOKEN.fullmatch(token):
             headers.append((b'cookie', f'{COOKIE}={token}'.encode()))
         headers = [(key, value) for key, value in headers if key != b'content-length']
-        if integration and path == API_PREFIX + '/session' and request.method == 'POST':
+        if integration and path == API_PREFIX + '/session' and method == 'POST':
             headers = [(key, value) for key, value in headers if key != b'content-type']
             headers.append((b'content-type', b'application/json'))
         headers.append((b'content-length', str(len(body)).encode()))
@@ -89,8 +91,8 @@ def create_portal_gateway(*, api_key, integration_key, **options):
         scope = {key: request.scope[key] for key in
                  ('type', 'asgi', 'http_version', 'server', 'client', 'scheme', 'method')
                  if key in request.scope}
-        scope.update(path=path, raw_path=path.encode(), root_path='',
-                     query_string=request.scope.get('query_string', b''), headers=headers)
+        scope.update(path=path, raw_path=path.encode(), root_path='', method=method,
+                     query_string=b'', headers=headers)
         consumed, start, chunks = False, None, []
 
         async def receive():
@@ -140,16 +142,28 @@ def create_portal_gateway(*, api_key, integration_key, **options):
             response.raw_headers.append((key, value))
         return response
 
-    @app.api_route(WEB_PREFIX + '/{tail:path}', methods=['GET', 'POST', 'DELETE'])
-    async def web(request: Request, tail: str):
-        return await relay(request, API_PREFIX + '/' + tail, web=True)
+    async def dispatch(request, *, integration):
+        if request.headers.get('content-type', '').split(';')[0].strip().lower() != 'application/json':
+            return JSONResponse({'detail': 'Envie o corpo como JSON.'}, status_code=415, headers=PORTAL_HEADERS)
+        try:
+            operation, payload = decode_call(await request.body(), integration=integration)
+        except (ValueError, UnicodeError, RecursionError):
+            return JSONResponse({'detail': 'Solicitação inválida. Confira acao e dados da operação.'},
+                                status_code=422, headers=PORTAL_HEADERS)
+        return await relay(request, operation.path, method=operation.method, body=payload,
+                           web=not integration, integration=integration)
 
-    @app.api_route(API_PREFIX + '/{tail:path}', methods=['GET', 'POST', 'DELETE'])
-    async def integration(request: Request, tail: str):
-        return await relay(request, API_PREFIX + '/' + tail, integration=True)
+    @app.post(WEB_PREFIX)
+    async def web(request: Request):
+        return await dispatch(request, integration=False)
+
+    @app.post(API_PREFIX)
+    async def integration(request: Request):
+        return await dispatch(request, integration=True)
 
     @app.get('/')
     @app.get('/portal.js')
+    @app.get('/api-helper.js')
     @app.get('/acervo.js')
     @app.get('/portal.css')
     @app.get('/health/live')

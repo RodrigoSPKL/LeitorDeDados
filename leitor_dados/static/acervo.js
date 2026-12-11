@@ -2,6 +2,7 @@
   'use strict';
   const portal = globalThis.LeitorPortal;
   if (!portal) return;
+  const {call} = globalThis.LeitorAPI;
   const $ = (id) => document.getElementById(id);
   const numbers = new Intl.NumberFormat('pt-BR');
   const percentages = new Intl.NumberFormat('pt-BR', {maximumFractionDigits: 1});
@@ -131,7 +132,7 @@
   async function loadOverview() {
     const request = begin('overview');
     try {
-      const response = await portal.request('/api/portal/acervo/status', {signal: request.controller.signal});
+      const response = await call('fontes.status', {}, {signal: request.controller.signal});
       const result = await response.json();
       if (!current('overview', request)) return;
       state.overview = result.state === 'available';
@@ -172,7 +173,7 @@
     $('acervo-sources-previous').disabled = true; $('acervo-sources-next').disabled = true;
     notice('acervo-notice', '');
     try {
-      const response = await portal.post('/api/portal/acervo/sources', {q, after_id: after, limit: 50}, request.controller.signal);
+      const response = await call('fontes.listar', {q, after_id: after, limit: 50}, {signal: request.controller.signal});
       const result = await response.json();
       if (!current('sources', request)) return;
       const sources = Array.isArray(result.sources) ? result.sources : [];
@@ -278,7 +279,7 @@
     $('acervo-records-summary').textContent = '';
     notice('acervo-records-notice', '');
     try {
-      const response = await portal.post('/api/portal/acervo/records', {source_id: sourceId, after_id: after, limit: 25, ...(query ? {q: query} : {})}, request.controller.signal);
+      const response = await call('fontes.registros', {source_id: sourceId, after_id: after, limit: 25, ...(query ? {q: query} : {})}, {signal: request.controller.signal});
       const result = await response.json();
       if (!current('records', request) || !state.source || state.source.id !== sourceId) return;
       if (result.source) showSource(result.source);
@@ -419,7 +420,7 @@
         const after = job.cursor;
         job.requests += 1;
         renderGlobal(job);
-        const response = await portal.post('/api/portal/acervo/search', {q: job.query, after_id: after, limit: 25 - job.records.length}, request.controller.signal);
+        const response = await call('fontes.buscar', {q: job.query, after_id: after, limit: 25 - job.records.length}, {signal: request.controller.signal});
         const result = await response.json();
         if (!globalCurrent(request, job)) return;
         if ((job.mode === 'indexed' || state.searchMode === 'indexed') && result.mode !== 'indexed') {

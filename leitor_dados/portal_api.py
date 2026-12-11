@@ -101,7 +101,8 @@ class AcervoGlobalSearchBody(BaseModel):
 class PortalBodyLimit(SearchBodyLimit):
     async def __call__(self, scope, receive, send):
         # Reuse the bounded receive implementation without changing its legacy API.
-        if scope["type"] == "http" and scope.get("method") == "POST" and scope.get("path", "").startswith(("/api/portal/", "/web/portal/")):
+        path = scope.get("path", "")
+        if scope["type"] == "http" and scope.get("method") == "POST" and (path in {"/api/portal", "/web/portal"} or path.startswith(("/api/portal/", "/web/portal/"))):
             replaced = dict(scope, path="/v1/search")
 
             async def application(_scope, replay, output):
@@ -245,6 +246,10 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
     @app.get("/portal.js")
     def javascript():
         return Response((STATIC / "portal.js").read_text(encoding="utf-8"), media_type="text/javascript")
+
+    @app.get("/api-helper.js")
+    def api_helper():
+        return Response((STATIC / "api-helper.js").read_text(encoding="utf-8"), media_type="text/javascript")
 
     @app.get("/acervo.js")
     def acervo_javascript():

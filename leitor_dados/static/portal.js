@@ -2,6 +2,7 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+  const {call} = globalThis.LeitorAPI;
   const fields = ['documento', 'nome', 'telefone', 'cep', 'uf', 'cidade', 'bairro', 'endereco'];
   const labels = {q: 'Pesquisa', documento: 'Documento', nome: 'Nome', telefone: 'Telefone', cep: 'CEP', uf: 'Estado', cidade: 'Cidade', bairro: 'Bairro', endereco: 'Endereço'};
   const numberFormat = new Intl.NumberFormat('pt-BR');
@@ -81,28 +82,6 @@
     $('access-key').value = '';
     openDialog('login-dialog');
     $('access-key').focus();
-  }
-
-  async function request(path, options = {}) {
-    let response;
-    try {
-      const webPath = path.startsWith('/api/portal/') ? '/web/portal/' + path.slice('/api/portal/'.length) : path;
-      response = await fetch(webPath, {credentials: 'same-origin', cache: 'no-store', ...options});
-    } catch (error) {
-      if (error.name === 'AbortError') throw error;
-      throw new Error('Não foi possível conectar ao Acervo. Confira sua conexão e tente novamente.');
-    }
-    if (!response.ok) {
-      const messages = {400: 'Confira os campos da pesquisa e tente novamente.', 401: 'Entre para continuar a pesquisa.', 403: 'Seu acesso não permite realizar esta ação.', 404: 'Esta informação ainda não está disponível.', 409: 'A base está sendo preparada. Tente novamente em alguns instantes.', 413: 'Esse resultado é muito grande. Reduza a quantidade de pessoas ou refine os filtros.', 422: 'Confira os campos informados. Use pelo menos duas letras ou três números.', 429: 'Há muitas consultas em andamento. Aguarde um instante e tente novamente.', 503: 'A pesquisa está temporariamente indisponível. Tente novamente em instantes.', 504: 'Essa pesquisa demorou mais que o esperado. Acrescente um filtro para torná-la mais específica.'};
-      const error = new Error(messages[response.status] || 'Não foi possível concluir a solicitação. Tente novamente.');
-      error.status = response.status;
-      throw error;
-    }
-    return response;
-  }
-
-  function post(path, payload, signal) {
-    return request(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload), signal});
   }
 
   function readFilters() {
@@ -256,7 +235,7 @@
     showNotice('');
     setLoading(true);
     try {
-      const response = await post('/api/portal/search', {filters, limit: 25, cursor}, controller.signal);
+      const response = await call('pessoas.buscar', {filters, limit: 25, cursor}, {signal: controller.signal});
       const result = await response.json();
       if (generation !== state.generation) return;
       setSignedIn(true);
@@ -387,7 +366,7 @@
     $('person-content').replaceChildren(title);
     openDialog('person-dialog');
     try {
-      const response = await post('/api/portal/person', {documento}, controller.signal);
+      const response = await call('pessoas.detalhes', {documento}, {signal: controller.signal});
       const result = await response.json();
       if (state.detailController !== controller) return;
       setSignedIn(true);
@@ -430,7 +409,7 @@
     $('export-submit').textContent = 'Preparando arquivo…';
     $('export-form').setAttribute('aria-busy', 'true');
     try {
-      const response = await post('/api/portal/export', {...settings, filters: {...state.filters}}, controller.signal);
+      const response = await call('pessoas.exportar', {...settings, filters: {...state.filters}}, {signal: controller.signal});
       const blob = await response.blob();
       if (controller.signal.aborted) return;
       const url = URL.createObjectURL(blob);
@@ -466,7 +445,7 @@
 
   async function refreshStatus() {
     try {
-      const response = await request('/api/portal/status');
+      const response = await call('status');
       const status = await response.json();
       state.status = status;
       setSignedIn(status.auth_required === false);
@@ -493,7 +472,7 @@
     if (!state.signedIn) { requireLogin(); return; }
     $('session-button').disabled = true;
     try {
-      await request('/api/portal/session', {method: 'DELETE'});
+      await call('auth.sair');
       setSignedIn(false);
       state.pending = null;
       closeDialog('person-dialog');
@@ -516,7 +495,7 @@
     $('login-submit').textContent = 'Entrando…';
     $('login-error').hidden = true;
     try {
-      await post('/api/portal/session', {api_key: key}, controller.signal);
+      await call('auth.entrar', {api_key: key}, {signal: controller.signal});
       $('access-key').value = '';
       setSignedIn(true);
       const pending = state.pending;
@@ -545,7 +524,7 @@
 
   const tip = $('search-tip');
   globalThis.LeitorPortal = {
-    request, post, requireLogin, setActiveView, setServiceStatus,
+    requireLogin, setActiveView, setServiceStatus,
     isSignedIn: () => state.signedIn,
     onStatus(listener) { extensionListeners.status.push(listener); if (state.status) listener(state.status); },
     onSession(listener) { extensionListeners.session.push(listener); },

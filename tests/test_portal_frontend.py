@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
+from leitor_dados.portal_api_helper import OPERATIONS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +28,8 @@ HARNESS = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const [sourcePath, serializedIds, mode] = process.argv.slice(2);
+const [sourcePath, serializedIds, mode, operationsJSON] = process.argv.slice(2);
+const operations = JSON.parse(operationsJSON);
 class Element {
   constructor(id = '') {
     this.id = id;
@@ -65,8 +67,14 @@ const context = {
   document, AbortController, URL, console,
   setTimeout() { throw new Error('Ready status must not schedule polling.'); },
   fetch: async (path, options) => {
-    assert.ok(path.startsWith('/web/portal/'), 'The browser must use only its BFF');
-    path = path.replace('/web/portal/', '/api/portal/');
+    assert.equal(path, '/web/portal', 'Every browser operation must use its common BFF');
+    assert.equal(options.method, 'POST');
+    const envelope = JSON.parse(options.body);
+    assert.deepEqual(Object.keys(envelope).sort(), ['acao', 'dados']);
+    const operation = operations[envelope.acao];
+    assert.ok(operation, 'Known operation');
+    path = operation.path;
+    options = {...options, method: operation.method, body: JSON.stringify(envelope.dados)};
     fetchCalls.push({path, options});
     if (path === '/api/portal/status') {
       return {ok: true, json: async () => ({state: 'ready', auth_required: true, indexed_documents: 42})};
@@ -89,6 +97,8 @@ async function submit() {
   await settle();
 }
 (async () => {
+  const helperPath = sourcePath.replace(/portal\.js$/, 'api-helper.js');
+  vm.runInNewContext(fs.readFileSync(helperPath, 'utf8'), context, {filename: helperPath});
   vm.runInNewContext(fs.readFileSync(sourcePath, 'utf8'), context, {filename: sourcePath});
   await settle();
   assert.deepEqual(missingIds, [], 'All IDs used during boot must exist in the actual HTML.');
@@ -121,7 +131,8 @@ class PortalFrontendTests(unittest.TestCase):
         parser = _Ids()
         parser.feed((STATIC / "portal.html").read_text(encoding="utf-8"))
         result = subprocess.run(
-            [NODE, "-", str(STATIC / "portal.js"), json.dumps(parser.ids), mode],
+            [NODE, "-", str(STATIC / "portal.js"), json.dumps(parser.ids), mode,
+             json.dumps({name: {'path': op.path, 'method': op.method} for name, op in OPERATIONS.items()})],
             input=HARNESS, capture_output=True, text=True, encoding="utf-8", timeout=15,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

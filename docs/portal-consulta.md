@@ -2,7 +2,7 @@
 
 O portal abre a base final `DF_Unificada.sqlite` no Linux e oferece pesquisa por documento, nome, telefone e endereço, com resultados agrupados por documento. A interface tem filtros combináveis, detalhes por pessoa e exportação em Excel ou PDF. Não exige Docker e não publica os registros em um site externo.
 
-O mesmo servidor também oferece as APIs de pessoas e análise de fontes para clientes HTTP. Para usar sem navegador, veja [APIs no Insomnia](api-insomnia.md) e a [coleção importável](../config/portal-insomnia.example.json). A integração usa sua própria chave `portal-api.key` no cabeçalho `X-API-Key`, além de uma sessão própria do cliente. O navegador usa apenas a camada web `/web/portal/...`, com sua sessão assinada; as chamadas à API privada e aos bancos ficam no backend.
+O mesmo servidor oferece uma entrada comum **POST `/api/portal`**, com corpo `acao` e `dados`, para todas as operações de pessoas, fontes e autenticação. Veja [API comum e helper](api-insomnia.md) e a [coleção importável](../config/portal-insomnia.example.json). A integração usa `portal-api.key` em `X-API-Key` e uma sessão própria. O navegador usa **POST `/web/portal`**, através de `api-helper.js`, com sua sessão assinada; as chamadas à API privada e aos bancos ficam no backend.
 
 ```mermaid
 flowchart LR
@@ -13,7 +13,7 @@ flowchart LR
     Private --> SQLite[Bancos e índices SQLite]
 ```
 
-O processo continua usando uma única porta, normalmente 8080. Endereços das chamadas web são visíveis no navegador; os controles de acesso e as credenciais de integração ficam no servidor. Ao atualizar para essa separação, entre novamente no site, reimporte a coleção do Insomnia e use a nova chave `portal-api.key` para a integração. A chave antiga `portal.key` permanece sendo a do site. A atualização não exige refazer os índices.
+O processo continua usando uma única porta, normalmente 8080. Endereços web são visíveis no navegador; os controles e as credenciais de integração ficam no servidor. Ao atualizar, reinicie o portal, atualize a página e reimporte a coleção do Insomnia para usar a rota comum com `acao` e `dados`. `portal-api.key` continua sendo a chave da integração e `portal.key`, a do site. Não é necessário refazer os índices.
 
 O portal usa dois arquivos no HD:
 
@@ -41,7 +41,7 @@ O serviço abre em **http://127.0.0.1:8080/** no próprio Linux. A chave de aces
 
 Para manter também a pesquisa e as exportações de pessoas, use o comando anterior de `servir_portal.py` com `--database` e `--index`, acrescente `--acervo-database CAMINHO` e omita `--acervo-only`. A configuração equivalente da aplicação é `PORTAL_ACERVO_DATABASE`. Todos os endpoints de análise exigem sessão autenticada; a API de integração também exige sua chave própria. A resposta pública de status da camada web informa somente se essa visão está configurada.
 
-As duas abas têm disponibilidade independente. O indicador do rodapé acompanha a aba selecionada. Se a pesquisa de pessoas estiver indisponível, consulte `curl -sS http://127.0.0.1:8080/web/portal/status` no Linux: `missing` significa que o servidor não encontrou o arquivo passado em `--index`; `indexing`, que há uma preparação parcial; `disabled`, que a pesquisa de pessoas não foi habilitada. O índice do acervo não substitui `DF_Pesquisa.sqlite`. Para um índice de pessoas ausente, execute a preparação descrita na seção 2 e atualize a página após a conclusão.
+As duas abas têm disponibilidade independente. O indicador acompanha a aba selecionada. Para verificar a pesquisa de pessoas, consulte `POST /web/portal` com `{"acao":"status","dados":{}}`: `missing` significa índice ausente; `indexing`, preparação parcial; `disabled`, pesquisa de pessoas desabilitada. O índice do acervo não substitui `DF_Pesquisa.sqlite`. Para um índice de pessoas ausente, execute a preparação da seção 2 e atualize a página após a conclusão.
 
 Na tela, procure a fonte pelo nome do arquivo ou pelo ID, selecione-a e navegue pelas páginas de registros. O campo de ID inicial permite tentar um trecho posterior quando uma página estiver indisponível. Cada registro mostra ID, ordem na fonte, tabela de origem, tipo e uma prévia dos campos ou texto. A prévia tem limite de 8.192 caracteres; anexos binários mostram apenas o tamanho, sem carregar ou executar seu conteúdo. Arquivos, SQL e HTML armazenados são exibidos como texto.
 

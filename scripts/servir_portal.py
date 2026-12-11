@@ -67,11 +67,9 @@ def main(argv=None):
                                 acervo_index=args.acervo_index, acervo_scan=args.acervo_scan,
                                 search_enabled=bool(args.database) and not args.acervo_only)
         print(f"Interface: http://{args.host}:{args.port}", flush=True)
-        print(f"Autenticacao da API: POST http://{args.host}:{args.port}/api/portal/session", flush=True)
-        if args.database and not args.acervo_only:
-            print(f"API de pessoas: POST http://{args.host}:{args.port}/api/portal/search", flush=True)
-        if args.acervo_database:
-            print(f"API do acervo: POST http://{args.host}:{args.port}/api/portal/acervo/search", flush=True)
+        print(f"API comum: POST http://{args.host}:{args.port}/api/portal", flush=True)
+        print(f"Backend web comum: POST http://{args.host}:{args.port}/web/portal", flush=True)
+        print('Corpo JSON: acao e dados. Autenticacao: auth.entrar.', flush=True)
         print("Colecao para Insomnia: config/portal-insomnia.example.json", flush=True)
         print(f"Chave de acesso guardada em: {args.key_file}", flush=True)
         print(f"Chave X-API-Key para Insomnia guardada em: {api_key_file}", flush=True)
