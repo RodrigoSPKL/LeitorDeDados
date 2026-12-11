@@ -2,6 +2,8 @@
 
 O portal abre a base final `DF_Unificada.sqlite` no Linux e oferece pesquisa por documento, nome, telefone e endereço, com resultados agrupados por documento. A interface tem filtros combináveis, detalhes por pessoa e exportação em Excel ou PDF. Não exige Docker e não publica os registros em um site externo.
 
+O mesmo servidor também oferece as APIs de pessoas e análise de fontes para clientes HTTP. Para usar sem navegador, veja [APIs no Insomnia](api-insomnia.md) e a [coleção importável](../config/portal-insomnia.example.json). A autenticação usa a mesma chave, enviada ao endpoint de sessão, e cookies próprios do cliente.
+
 O portal usa dois arquivos no HD:
 
 - `DF_Unificada.sqlite`: a base final já criada, preservada e aberta somente para leitura.
