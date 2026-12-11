@@ -4,6 +4,18 @@
 
 
 
+all
+
+
+
+
+
+
+
+
+
+
+
 
 
 (() => {
@@ -15,6 +27,7 @@
   const labels = {q: 'Pesquisa', documento: 'Documento', nome: 'Nome', telefone: 'Telefone', cep: 'CEP', uf: 'Estado', cidade: 'Cidade', bairro: 'Bairro', endereco: 'Endereço'};
   const numberFormat = new Intl.NumberFormat('pt-BR');
   const extensionListeners = {session: [], status: []};
+  let sessionRevision = 0;
   const state = {filters: null, people: [], history: [null], page: 0, next: null, controller: null, generation: 0, signedIn: false, pending: null, status: null, exportController: null, detailController: null, loginController: null, peopleLoading: false, peopleSearched: false, peopleFailed: false};
   const serviceStatus = {active: 'people', people: {label: 'Verificando disponibilidade', kind: ''}, acervo: {label: 'Análise de fontes não configurada', kind: ''}};
 
@@ -22,6 +35,10 @@
   const ARCHIVE_PAGE_SIZE = 25;
   const ARCHIVE_INDEX_STATES = new Set(['building', 'ready', 'partial']);
   const archive = {job: null, detailOpen: false};
+  // Exportações além do lote carregado exigem uma capacidade explicitamente
+  // autorizada pelo backend. Não se percorrem os cursores de busca para exportar.
+  const EXPORT_ACTION = 'resultados.exportar';
+  const EXPORT_PRESETS = [10, 25, 50, 100, 250, 500, 1000, 5000, 10000];
 
   function archiveCount(value) {
     return Number.isSafeInteger(value) && value >= 0 ? numberFormat.format(value) : '—';
@@ -93,6 +110,18 @@
     return archive.job === job && job.controller === controller && !controller.signal.aborted;
   }
 
+  function getNome(record) {
+    try {
+      const data = typeof record.data_preview === 'string' ? JSON.parse(record.data_preview) : record.data_preview;
+      if (!data || typeof data !== 'object') return 'Nome não informado';
+      const texto = typeof data.texto === 'string' ? data.texto : '';
+      const candidates = [texto.split('|')[1], texto.split(',')[1],
+        data['NOME DO PROFISSIONAL'], data['NOME COMPLETO'], data.NOME,
+        data.Nome, data.nome, data.nome_completo];
+      return candidates.find(value => typeof value === 'string' && value.trim())?.trim() || 'Nome não informado';
+    } catch (_error) { return 'Nome não informado'; }
+  }
+
   // Reutiliza o mesmo padrão visual dos resultados de pessoas.
   // Não expande os campos de data_preview nem cria uma segunda lista.
   function archiveRow(record, job) {
@@ -100,13 +129,7 @@
     const avatar = node('div', 'person-avatar', 'AC');
     avatar.setAttribute('aria-hidden', 'true');
     const identity = node('div', 'person-identity');
-    console.log('record', record);
-    const texto = JSON.parse(record.data_preview).texto || '';
-
-    const nome = texto.split('|')[1]?.trim()
-    || texto.split(',')[1]?.trim()
-    || 'Nome não informado';
-    identity.append(node('h3', 'person-name', 'Nome: ' + nome),
+    identity.append(node('h3', 'person-name', 'Nome: ' + getNome(record)),
       node('p', 'person-document', 'Acervo · Fonte ' + String(record.source_id ?? record.source?.id ?? '—')));
     const kind = fact('Tipo', record.type || 'Registro', record.table || '', 'person-phone');
     const origin = fact('Origem', String(record.source?.path || record.table || 'Fonte do acervo').slice(0, 160), '', 'person-address');
@@ -171,7 +194,7 @@
     $('results-summary').textContent = peopleSummary + archiveSummary;
     $('empty-state').hidden = !searched || state.peopleLoading || state.peopleFailed || hasRows;
     $('pagination').hidden = state.peopleLoading || !(state.people.length || state.next || state.page > 0);
-    $('export-button').disabled = state.peopleLoading || !state.people.length;
+    $('export-button').disabled = !canExportResults();
   }
 
   function archiveBlock(job, message) {
@@ -394,10 +417,12 @@
 
   function setSignedIn(value) {
     const changed = state.signedIn !== value;
+    if (changed) sessionRevision += 1;
     state.signedIn = value;
     $('session-label').textContent = value ? 'Sair' : 'Entrar';
     $('session-button').setAttribute('aria-label', value ? 'Sair do Acervo' : 'Entrar no Acervo');
     if (changed && !value) {
+      if (state.status) state.status = {...state.status, exportacao_unificada: null};
       state.generation += 1;
       if (state.controller) state.controller.abort();
       state.controller = null;
@@ -578,6 +603,8 @@
   async function search(filters, cursor = null, page = 0, includeArchive = true) {
     const invalid = validateFilters(filters);
     if (invalid) { showNotice(invalid); return; }
+    if (state.exportController) state.exportController.abort();
+    if ($('export-dialog').open) closeDialog('export-dialog');
     const generation = ++state.generation;
     if (state.controller) state.controller.abort();
     const controller = new AbortController();
@@ -614,6 +641,8 @@
       if (error.status === 401) requireSearchLogin(filters);
       else {
         state.peopleFailed = true;
+        state.people = [];
+        state.next = null;
         showNotice(error.message || 'Não foi possível pesquisar. Confira sua conexão.');
       }
     } finally {
@@ -625,6 +654,8 @@
   }
 
   function resetSearch() {
+    if (state.exportController) state.exportController.abort();
+    if ($('export-dialog').open) closeDialog('export-dialog');
     resetArchiveSearch();
     state.generation += 1;
     if (state.controller) state.controller.abort();
@@ -742,67 +773,339 @@
     }
   }
 
+  // Exporta a lista já retornada pelas duas APIs, sem buscar outras páginas
+  // e sem incluir campos brutos que não aparecem na lista.
+  function canExportResults() {
+    const job = archive.job;
+    return Boolean(state.signedIn && state.filters && !state.peopleLoading &&
+      !(job && job.running) && (state.people.length || (job && job.records.length)));
+  }
+
+  function unifiedExportRows() {
+    const header = ['Base', 'Nome', 'Documento / Registro', 'Telefone', 'Localização', 'Contexto', 'Tipo', 'Origem'];
+    const result = [header];
+    for (const person of state.people) {
+      const phones = rows(person, 'telefones');
+      const addresses = rows(person, 'enderecos');
+      const context = [];
+      if (addresses.length && locality(addresses[0])) context.push(locality(addresses[0]));
+      if (rowCount(person, 'telefones') > 1) context.push('+' + (rowCount(person, 'telefones') - 1) + ' telefone(s) disponível(is)');
+      if (rowCount(person, 'enderecos') > 1) context.push('+' + (rowCount(person, 'enderecos') - 1) + ' endereço(s) disponível(is)');
+      result.push(['Pessoas', personName(person), formatDocument(person.documento),
+        phones.length ? phoneText(phones[0]) : 'Não informado',
+        addresses.length ? addressText(addresses[0]) : 'Não informada',
+        context.join(' · '), '', '']);
+    }
+    for (const record of (archive.job?.records || [])) {
+      result.push(['Acervo', getNome(record), 'Registro ' + archiveCount(record.id), '', '',
+        'Fonte ' + String(record.source_id ?? record.source?.id ?? '—'),
+        String(record.type || 'Registro'),
+        String(record.source?.path || record.table || 'Fonte do acervo').slice(0, 160)]);
+    }
+    return result;
+  }
+
+  // O servidor deve enviar em status.exportacao_unificada uma capacidade
+  // por formato, calculada para a sessão autenticada, por exemplo:
+  // {enabled: true, formats: {xlsx: {max_records: 10000, allow_all: false},
+  //                           pdf:  {max_records: 500, allow_all: false}}}
+  // O backend precisa revalidar filtros, permissão de exportação, escopo,
+  // limites e auditoria no próprio endpoint; este status apenas orienta a UI.
+  function serverExportCapability(format) {
+    const capability = state.status?.exportacao_unificada;
+    const config = capability?.formats?.[format];
+    if (capability?.enabled !== true || !config || !state.signedIn) return null;
+    const max = Number(config.max_records);
+    if (!Number.isSafeInteger(max) || max < 1) return null;
+    return {max, allowAll: config.allow_all === true};
+  }
+
   function exportSettings() {
-    const format = $('export-form').querySelector('input[name="export-format"]:checked').value;
-    const maximum = format === 'pdf' ? 500 : 10000;
-    for (const option of $('export-limit').options) option.disabled = Number(option.value) > maximum;
-    if (Number($('export-limit').value) > maximum) $('export-limit').value = String(maximum);
-    const limit = Number($('export-limit').value);
-    const recordLimit = format === 'pdf' ? 10 : 100;
-    $('export-scope').textContent = 'Exportação exclusiva da base de pessoas. Até ' + numberFormat.format(limit) + ' pessoas do filtro aplicado, a partir do início do resultado. Por pessoa: até ' + recordLimit + ' telefones, ' + recordLimit + ' endereços e ' + recordLimit + ' auxílios. O arquivo pode conter mais de uma linha por pessoa.';
-    $('export-submit').textContent = 'Baixar ' + (format === 'pdf' ? 'PDF' : 'Excel');
-    return {format, limit};
+    const format = $('export-form').querySelector('input[name="export-format"]:checked')?.value === 'pdf' ? 'pdf' : 'xlsx';
+    const peopleCount = state.people.length;
+    const recordsCount = archive.job?.records.length || 0;
+    const total = peopleCount + recordsCount;
+    const partial = Boolean(state.next || archive.job?.hasMore || state.page > 0 || (archive.job?.batches || 0) > 1);
+    const warning = Boolean(state.peopleFailed || archive.job?.phase === 'error' || archive.job?.blocked || archive.job?.gaps ||
+      ['building', 'partial'].includes(archive.job?.indexState));
+    const capability = serverExportCapability(format);
+    const limitSelect = $('export-limit');
+    const previous = limitSelect.value;
+    const options = [];
+    const add = (value, text, disabled = false) => {
+      const option = node('option', '', text);
+      option.value = String(value); option.disabled = disabled; options.push(option);
+    };
+    // Todas as quantidades do lote atual podem ser selecionadas; a ordem é a
+    // mesma da lista na tela. Não são feitas novas consultas para estas opções.
+    for (let i = 1; i < total; i++) add(i, numberFormat.format(i) + ' registro(s) exibido(s)');
+    add('visible-all', 'Todos os ' + numberFormat.format(total) + ' registros exibidos', total === 0);
+    if (capability && partial) {
+      const sizes = [...new Set([...EXPORT_PRESETS, capability.max])].sort((a,b) => a-b);
+      for (const size of sizes) {
+        if (size <= capability.max) add('server:' + size, 'Até ' + numberFormat.format(size) + ' registros da pesquisa (servidor)');
+      }
+    }
+    if (partial || warning) {
+      const allowed = Boolean(capability?.allowAll);
+      add('server:all', allowed ? 'Todos os resultados da pesquisa (servidor)' :
+        'Todos os resultados da pesquisa (requer autorização do servidor)', !allowed);
+    }
+    limitSelect.replaceChildren(...options);
+    const previousValid = options.some(option => option.value === previous && !option.disabled);
+    limitSelect.value = previousValid ? previous : 'visible-all';
+    const selected = limitSelect.value;
+    const remote = selected.startsWith('server:');
+    const limit = selected === 'visible-all' ? total : selected === 'server:all' ? null :
+      Number(remote ? selected.slice(7) : selected);
+    const valid = remote ? Boolean(capability && (limit === null ? capability.allowAll :
+      Number.isSafeInteger(limit) && limit >= 1 && limit <= capability.max)) :
+      Number.isSafeInteger(limit) && limit >= 1 && limit <= total;
+    const countLabel = limit === null ? 'todos os resultados autorizados' : 'até ' + numberFormat.format(limit) + ' registro(s)';
+    $('export-scope').textContent = remote ?
+      'Exportação no servidor: ' + countLabel + ' da pesquisa atual, desde o início, reunindo as duas bases conforme as permissões e os limites do servidor.' :
+      'Exportação de ' + numberFormat.format(limit || 0) + ' registro(s) já exibido(s), na ordem da lista. ' +
+      numberFormat.format(peopleCount) + ' pessoa(s) e ' + numberFormat.format(recordsCount) + ' registro(s) do acervo disponíveis neste lote.' +
+      (partial ? ' Há outros lotes; a exportação de toda a pesquisa requer suporte do servidor.' : '') +
+      (warning ? ' Atenção: uma das consultas pode estar incompleta ou indisponível.' : '');
+    if (remote && warning) $('export-scope').textContent += ' Atenção: a pesquisa atual possui avisos; o servidor deve informar se o resultado completo está disponível.';
+    const busy = Boolean(state.exportController);
+    limitSelect.disabled = busy || !canExportResults();
+    for (const input of $('export-form').querySelectorAll('input[name="export-format"]')) input.disabled = busy;
+    $('export-submit').textContent = busy ? 'Preparando arquivo…' : 'Baixar ' + (format === 'pdf' ? 'PDF' : 'Excel');
+    $('export-submit').disabled = busy || !valid || !canExportResults();
+    return {format, total, limit, remote, valid};
+  }
+
+  function exportXml(value) {
+    return String(value ?? '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  }
+
+  // ZIP sem compressão: suficiente para os lotes pequenos exibidos no portal.
+  // O XLSX é um pacote OOXML real, sem dependência de CDN ou bibliotecas extras.
+  function exportZip(files) {
+    const encode = new TextEncoder();
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let value = i;
+      for (let bit = 0; bit < 8; bit++) value = (value & 1) ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+      table[i] = value >>> 0;
+    }
+    const crc32 = bytes => {
+      let crc = 0xffffffff;
+      for (const byte of bytes) crc = table[(crc ^ byte) & 255] ^ (crc >>> 8);
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+    const chunks = [], central = [];
+    let offset = 0, centralSize = 0;
+    for (const [name, text] of Object.entries(files)) {
+      const filename = encode.encode(name), content = encode.encode(text), crc = crc32(content);
+      const local = new Uint8Array(30 + filename.length), lv = new DataView(local.buffer);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x800, true);
+      lv.setUint16(12, 33, true); lv.setUint32(14, crc, true);
+      lv.setUint32(18, content.length, true); lv.setUint32(22, content.length, true);
+      lv.setUint16(26, filename.length, true); local.set(filename, 30);
+      const entry = new Uint8Array(46 + filename.length), cv = new DataView(entry.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0x800, true); cv.setUint16(14, 33, true); cv.setUint32(16, crc, true);
+      cv.setUint32(20, content.length, true); cv.setUint32(24, content.length, true);
+      cv.setUint16(28, filename.length, true); cv.setUint32(42, offset, true); entry.set(filename, 46);
+      chunks.push(local, content); central.push(entry);
+      offset += local.length + content.length; centralSize += entry.length;
+    }
+    const end = new Uint8Array(22), ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, central.length, true); ev.setUint16(10, central.length, true);
+    ev.setUint32(12, centralSize, true); ev.setUint32(16, offset, true);
+    return new Blob([...chunks, ...central, end], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  }
+
+  function exportXlsx(data) {
+    const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const pkg = 'http://schemas.openxmlformats.org/package/2006/relationships';
+    const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    const widths = [13, 34, 24, 21, 42, 42, 20, 48];
+    const cells = data.map((row, i) => '<row r="' + (i + 1) + '">' + row.map((value, j) =>
+      '<c r="' + String.fromCharCode(65 + j) + (i + 1) + '" t="inlineStr" s="' + (i ? 2 : 1) + '"><is><t xml:space="preserve">' +
+      exportXml(value) + '</t></is></c>').join('') + '</row>').join('');
+    return exportZip({
+      '[Content_Types].xml': xml + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
+      '_rels/.rels': xml + '<Relationships xmlns="' + pkg + '"><Relationship Id="rId1" Type="' + rel + '/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+      'xl/workbook.xml': xml + '<workbook xmlns="' + ns + '" xmlns:r="' + rel + '"><sheets><sheet name="Resultados" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      'xl/_rels/workbook.xml.rels': xml + '<Relationships xmlns="' + pkg + '"><Relationship Id="rId1" Type="' + rel + '/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="' + rel + '/styles" Target="styles.xml"/></Relationships>',
+      'xl/styles.xml': xml + '<styleSheet xmlns="' + ns + '"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF243B53"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
+      'xl/worksheets/sheet1.xml': xml + '<worksheet xmlns="' + ns + '"><dimension ref="A1:H' + data.length + '"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/><cols>' + widths.map((width, i) => '<col min="' + (i+1) + '" max="' + (i+1) + '" width="' + width + '" customWidth="1"/>').join('') + '</cols><sheetData>' + cells + '</sheetData><autoFilter ref="A1:H' + data.length + '"/></worksheet>'
+    });
+  }
+
+  // PDF textual real, com fontes padrão e suporte aos caracteres portugueses.
+  function exportPdf(data) {
+    const extra = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
+    const hex = value => Array.from(String(value ?? '')).map(char => {
+      const code = char.codePointAt(0), pos = extra.indexOf(char);
+      const byte = code >= 32 && code <= 126 || code >= 160 && code <= 255 ? code : pos >= 0 ? 128 + pos : 63;
+      return byte.toString(16).padStart(2, '0');
+    }).join('');
+    const wrap = (value, size = 78) => {
+      let remaining = String(value ?? '').replace(/\s+/g, ' ').trim();
+      const lines = [];
+      while (remaining.length > size) {
+        let cut = remaining.lastIndexOf(' ', size);
+        if (cut < 1) cut = size;
+        lines.push(remaining.slice(0, cut)); remaining = remaining.slice(cut).trimStart();
+      }
+      if (remaining) lines.push(remaining);
+      return lines;
+    };
+    const objects = ['', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>'];
+    const add = value => (objects.push(value), objects.length);
+    const pages = [];
+    let commands = [], y = 0, page = 0;
+    const text = (value, x, at, size = 10, bold = false) => commands.push('BT /' + (bold ? 'F2' : 'F1') + ' ' + size + ' Tf 1 0 0 1 ' + x + ' ' + at + ' Tm <' + hex(value) + '> Tj ET');
+    const start = () => {
+      page += 1; commands = []; y = 521;
+      text('Resultados da pesquisa', 38, 558, 18, true);
+      text('Pessoas e acervo · ' + (data.length - 1) + ' registros exportados', 38, 540, 10);
+      commands.push('0.75 G 38 532 m 804 532 l S 0 G');
+    };
+    const finish = () => {
+      text('Página ' + page + ' · Registros selecionados da lista exibida', 38, 28, 9);
+      const stream = commands.join('\n') + '\n';
+      const contentId = add('<< /Length ' + stream.length + ' >>\nstream\n' + stream + 'endstream');
+      pages.push(add('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ' + contentId + ' 0 R >>'));
+    };
+    start();
+    data.slice(1).forEach((row, i) => {
+      const lines = [{value: (i+1) + '. ' + row[0] + ' | ' + row[1], bold: true}];
+      for (let j = 2; j < row.length; j++) {
+        if (!row[j]) continue;
+        for (const value of wrap(data[0][j] + ': ' + row[j])) lines.push({value, bold: false});
+      }
+      const expanded = lines.flatMap(line => wrap(line.value, 76).map(value => ({value, bold: line.bold})));
+      if (y - (expanded.length * 14 + 10) < 48 && y < 521) { finish(); start(); }
+      for (const line of expanded) {
+        if (y < 48) { finish(); start(); }
+        text(line.value, line.bold ? 38 : 48, y, 10, line.bold); y -= 14;
+      }
+      commands.push('0.88 G 38 ' + (y+3) + ' m 804 ' + (y+3) + ' l S 0 G'); y -= 10;
+    });
+    finish();
+    objects[0] = '<< /Type /Catalog /Pages 2 0 R >>';
+    objects[1] = '<< /Type /Pages /Count ' + pages.length + ' /Kids [' + pages.map(id => id + ' 0 R').join(' ') + '] >>';
+    let file = '%PDF-1.4\n';
+    const offsets = [0];
+    objects.forEach((object, i) => { offsets.push(file.length); file += (i+1) + ' 0 obj\n' + object + '\nendobj\n'; });
+    const xref = file.length;
+    file += 'xref\n0 ' + offsets.length + '\n0000000000 65535 f \n' + offsets.slice(1).map(offset => String(offset).padStart(10, '0') + ' 00000 n \n').join('') +
+      'trailer\n<< /Size ' + offsets.length + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+    return new Blob([file], {type: 'application/pdf'});
   }
 
   async function exportResults() {
-    if (!state.filters) return;
+    if (!canExportResults() || state.exportController) return;
     const settings = exportSettings();
-    if (state.exportController) state.exportController.abort();
+    if (!settings.valid) return;
+    const filters = {...state.filters};
+    const generation = state.generation;
     const controller = new AbortController();
     state.exportController = controller;
     $('export-error').hidden = true;
-    $('export-submit').disabled = true;
-    $('export-submit').textContent = 'Preparando arquivo…';
     $('export-form').setAttribute('aria-busy', 'true');
+    exportSettings();
+    let url = null;
     try {
-      const response = await call('pessoas.exportar', {...settings, filters: {...state.filters}}, {signal: controller.signal});
-      const blob = await response.blob();
-      if (controller.signal.aborted) return;
-      const url = URL.createObjectURL(blob);
+      let blob;
+      let exportedCount = null;
+      let filename = 'Resultados-unificados-' + new Date().toISOString().slice(0, 10) + '.' + settings.format;
+      if (!settings.remote) {
+        const data = unifiedExportRows().slice(0, settings.limit + 1);
+        exportedCount = data.length - 1;
+        if (exportedCount < 1) throw new Error('Nenhum registro disponível para exportação.');
+        blob = settings.format === 'pdf' ? exportPdf(data) : exportXlsx(data);
+      } else {
+        // Contrato para um endpoint novo, que deve existir no backend.
+        // Nunca usa a paginação de pessoas.buscar/fontes.buscar para contornar limites.
+        const capability = serverExportCapability(settings.format);
+        if (!capability || (settings.limit === null ? !capability.allowAll : settings.limit > capability.max)) {
+          throw new Error('O servidor não autorizou esta quantidade de registros.');
+        }
+        const response = await call(EXPORT_ACTION, {
+          format: settings.format,
+          filters,
+          archive_query: archiveQuery(filters).query,
+          scope: 'search',
+          limit: settings.limit
+        }, {signal: controller.signal});
+        if (response.ok === false) {
+          const error = new Error('O servidor não conseguiu preparar a exportação (' + response.status + ').');
+          error.status = response.status; throw error;
+        }
+        const type = (response.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+        const expected = settings.format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        if (type !== expected && type !== 'application/octet-stream') throw new Error('O servidor não retornou um arquivo no formato solicitado.');
+        blob = await response.blob();
+        if (blob.size === 0) throw new Error('O servidor retornou um arquivo vazio.');
+        const signature = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+        const isPdf = signature.length >= 5 && String.fromCharCode(...signature) === '%PDF-';
+        const isZip = signature.length >= 4 && signature[0] === 0x50 && signature[1] === 0x4b && signature[2] === 3 && signature[3] === 4;
+        if (settings.format === 'pdf' ? !isPdf : !isZip) throw new Error('O arquivo recebido não corresponde ao formato solicitado.');
+        const disposition = response.headers.get('Content-Disposition') || '';
+        const match = disposition.match(/filename="([^"\r\n]+)"/);
+        if (match) {
+          const clean = match[1].replace(/[\\/\x00-\x1f\x7f]/g, '').slice(0, 160);
+          if (clean.toLowerCase().endsWith('.' + settings.format)) filename = clean;
+        }
+        const returned = response.headers.get('X-Exported-Records');
+        if (returned !== null && /^\d+$/.test(returned) && Number.isSafeInteger(Number(returned))) exportedCount = Number(returned);
+      }
+      if (controller.signal.aborted || !state.signedIn || state.generation !== generation) return;
+      url = URL.createObjectURL(blob);
       const link = node('a', '');
-      const disposition = response.headers.get('Content-Disposition') || '';
-      const match = disposition.match(/filename="([^"\r\n]+)"/);
-      const fallback = 'Acervo-' + new Date().toISOString().slice(0, 10) + '.' + settings.format;
-      link.href = url;
-      link.download = match ? match[1].replace(/[\\/\x00-\x1f\x7f]/g, '').slice(0, 180) : fallback;
+      link.href = url; link.download = filename;
       document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      try { link.click(); } finally { link.remove(); }
       state.exportController = null;
       closeDialog('export-dialog');
-      $('live-status').textContent = 'Arquivo preparado. O download foi iniciado.';
+      $('live-status').textContent = exportedCount === null ? 'Download do arquivo preparado pelo servidor iniciado.' :
+        'Download iniciado: ' + numberFormat.format(exportedCount) + ' registro(s).';
     } catch (error) {
-      if (error.name === 'AbortError') return;
+      if (controller.signal.aborted || error.name === 'AbortError') return;
       if (error.status === 401) {
-        closeDialog('export-dialog');
-        requireLogin(() => openDialog('export-dialog'));
-      } else {
-        $('export-error').textContent = error.message || 'Não foi possível preparar o arquivo. Tente novamente.';
-        $('export-error').hidden = false;
+        requireSearchLogin(filters);
+        return;
       }
+      $('export-error').textContent = error.status === 403 ? 'Você não tem permissão para esta exportação.' :
+        error.message || 'Não foi possível preparar o arquivo. Tente novamente.';
+      $('export-error').hidden = false;
     } finally {
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 5000);
       if (state.exportController === controller) state.exportController = null;
-      $('export-submit').disabled = false;
-      $('export-form').setAttribute('aria-busy', 'false');
-      exportSettings();
+      if (!state.exportController) {
+        $('export-form').setAttribute('aria-busy', 'false');
+        exportSettings();
+      }
     }
   }
 
-  async function refreshStatus() {
+  async function refreshExportCapability() {
+    const revision = sessionRevision;
     try {
       const response = await call('status');
       const status = await response.json();
+      if (revision !== sessionRevision || !state.signedIn || status.auth_required !== false) return;
+      state.status = {...state.status, exportacao_unificada: status.exportacao_unificada || null};
+      if ($('export-dialog').open) exportSettings();
+    } catch (_error) { /* O modo local continua disponível. */ }
+  }
+
+  async function refreshStatus() {
+    const revision = sessionRevision;
+    try {
+      const response = await call('status');
+      const status = await response.json();
+      if (revision !== sessionRevision) return;
       state.status = status;
       setSignedIn(status.auth_required === false);
       updatePeopleStatus(status);
@@ -861,6 +1164,7 @@
       closeDialog('login-dialog');
       if (pending) pending();
       else focusPrimaryInput();
+      void refreshExportCapability();
     } catch (error) {
       if (error.name === 'AbortError') return;
       $('login-error').textContent = error.status === 401 || error.status === 403 ? 'Essa chave não foi reconhecida. Confira e tente novamente.' : error.message || 'Não foi possível entrar. Tente novamente.';
@@ -879,8 +1183,8 @@
     archive.detailOpen = false;
     $('person-content').replaceChildren();
   });
-  $('export-dialog').addEventListener('close', () => { if (state.exportController) state.exportController.abort(); });
-  $('export-button').addEventListener('click', () => { if (!state.filters || !state.people.length) return; $('export-error').hidden = true; exportSettings(); openDialog('export-dialog'); });
+  $('export-dialog').addEventListener('close', () => { if (!$('export-dialog').open && state.exportController) state.exportController.abort(); });
+  $('export-button').addEventListener('click', () => { if (!canExportResults()) return; $('export-error').hidden = true; exportSettings(); $('export-limit').value = 'visible-all'; exportSettings(); openDialog('export-dialog'); void refreshExportCapability(); });
   $('export-form').addEventListener('change', exportSettings);
   $('export-form').addEventListener('submit', (event) => { event.preventDefault(); exportResults(); });
 
