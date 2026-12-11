@@ -101,6 +101,10 @@
     avatar.setAttribute('aria-hidden', 'true');
     const identity = node('div', 'person-identity');
     console.log('record', record);
+    const data = JSON.parse(record.data_preview);
+    const nome = data.texto.split('|')[1];
+
+    console.log(nome);
     identity.append(node('h3', 'person-name', 'Registro ' + archiveCount(record.id)),
       node('p', 'person-document', 'Acervo · Fonte ' + String(record.source_id ?? record.source?.id ?? '—')));
     const kind = fact('Tipo', record.type || 'Registro', record.table || '', 'person-phone');
