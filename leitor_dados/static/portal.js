@@ -5,6 +5,8 @@
 
 
 
+
+
 (() => {
   'use strict';
 
@@ -21,7 +23,7 @@
   // Resultados das duas APIs na mesma lista. A segunda API lê um lote por vez.
   const ARCHIVE_PAGE_SIZE = 25;
   const ARCHIVE_INDEX_STATES = new Set(['building', 'ready', 'partial']);
-  const archive = {job: null, detailOpen: false};
+  const archive = {job: null, detailOpen: false, totalRecords: null};
   // Exportações além do lote carregado exigem uma capacidade explicitamente
   // autorizada pelo backend. Não se percorrem os cursores de busca para exportar.
   const EXPORT_ACTION = 'resultados.exportar';
@@ -263,6 +265,7 @@
         const statusResponse = await call('fontes.status', {}, {signal: controller.signal});
         const status = await statusResponse.json();
         if (!archiveCurrent(job, controller)) return;
+        archive.totalRecords = status.state === 'available' ? archiveInteger(status.total_records) : null;
         if (status.state !== 'available') throw new Error('O acervo está indisponível no momento.');
         const indexed = Object.prototype.hasOwnProperty.call(status, 'search_index');
         job.mode = indexed ? 'indexed' : 'scan';
@@ -408,6 +411,7 @@
     $('session-label').textContent = value ? 'Sair' : 'Entrar';
     $('session-button').setAttribute('aria-label', value ? 'Sair do Acervo' : 'Entrar no Acervo');
     if (changed && !value) {
+      archive.totalRecords = null;
       if (state.status) state.status = {...state.status, exportacao_unificada: null};
       state.generation += 1;
       if (state.controller) state.controller.abort();
@@ -828,20 +832,76 @@
     }
     if (!all) {
       const label = node('label', 'export-all-choice');
-      label.style.display = 'flex';
-      label.style.alignItems = 'center';
-      label.style.gap = '0.5rem';
-      label.style.marginTop = '0.75rem';
+      label.id = 'export-all-choice';
+      label.htmlFor = 'export-all-results';
+      // Sobrescreve apenas este controle: os estilos globais de input/label
+      // não devem transformar o checkbox em um campo de largura integral.
+      const styles = {'display':'flex', 'align-items':'center', 'justify-content':'flex-start',
+        'gap':'10px', 'margin':'10px 0 0', 'padding':'10px 12px', 'width':'100%',
+        'box-sizing':'border-box', 'border':'1px solid rgba(127,127,127,.25)',
+        'border-radius':'9px', 'cursor':'pointer', 'text-align':'left'};
+      Object.entries(styles).forEach(([key, value]) => label.style.setProperty(key, value, 'important'));
       all = node('input', '');
       all.id = 'export-all-results';
       all.type = 'checkbox';
       all.name = 'export-all-results';
-      all.setAttribute('aria-describedby', 'export-scope');
-      label.append(all, node('span', '', 'Todos os resultados da pesquisa (100%)'));
+      all.setAttribute('aria-describedby', 'export-scope export-base-totals');
+      const checkboxStyles = {'appearance':'auto', '-webkit-appearance':'auto', 'display':'inline-block',
+        'width':'17px', 'height':'17px', 'min-width':'17px', 'min-height':'17px',
+        'max-width':'17px', 'max-height':'17px', 'flex':'0 0 17px', 'margin':'0',
+        'padding':'0', 'box-shadow':'none', 'accent-color':'#4263eb', 'cursor':'pointer'};
+      Object.entries(checkboxStyles).forEach(([key, value]) => all.style.setProperty(key, value, 'important'));
+      const copy = node('span', '');
+      copy.style.cssText = 'display:flex;flex-direction:column;gap:3px;min-width:0;line-height:1.35;text-align:left;';
+      const heading = node('span', '', 'Todos os resultados da pesquisa');
+      heading.style.cssText = 'font-size:13px;font-weight:600;';
+      const subtitle = node('span', '', '100% das correspondências autorizadas');
+      subtitle.style.cssText = 'font-size:11px;font-weight:400;opacity:.7;';
+      copy.append(heading, subtitle);
+      label.append(all, copy);
       const anchor = quantity.closest('label') || quantity;
       anchor.insertAdjacentElement('afterend', label);
+      const totals = node('div', '');
+      totals.id = 'export-base-totals';
+      totals.setAttribute('aria-live', 'polite');
+      totals.style.cssText = 'display:grid;gap:5px;box-sizing:border-box;width:100%;margin:10px 0 0;padding:12px;border:1px solid rgba(127,127,127,.18);border-radius:9px;';
+      const caption = node('span', '', 'Total informado pelas bases');
+      caption.style.cssText = 'font-size:12px;font-weight:500;opacity:.8;';
+      const value = node('strong', '', '—');
+      value.id = 'export-base-total-value';
+      value.style.cssText = 'font-size:23px;line-height:1.15;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;';
+      const breakdown = node('span', '', '');
+      breakdown.id = 'export-base-total-breakdown';
+      breakdown.style.cssText = 'font-size:12px;line-height:1.4;';
+      const note = node('span', '', 'Documentos indexados + registros do acervo, sem deduplicação. Não representa a quantidade de resultados da pesquisa.');
+      note.style.cssText = 'font-size:11px;line-height:1.4;opacity:.7;';
+      totals.append(caption, value, breakdown, note);
+      label.insertAdjacentElement('afterend', totals);
     }
     return {quantity, all};
+  }
+
+  function renderExportBaseTotals() {
+    const peopleTotal = archiveInteger(state.status?.indexed_documents);
+    const archiveTotal = archive.totalRecords;
+    const combined = peopleTotal !== null && archiveTotal !== null && Number.isSafeInteger(peopleTotal + archiveTotal)
+      ? peopleTotal + archiveTotal : null;
+    $('export-base-total-value').textContent = combined === null ? 'Indisponível' : numberFormat.format(combined);
+    $('export-base-total-breakdown').textContent = 'Pessoas: ' + (peopleTotal === null ? 'não informado' : numberFormat.format(peopleTotal)) +
+      ' · Acervo: ' + (archiveTotal === null ? 'não informado' : numberFormat.format(archiveTotal));
+  }
+
+  // Consulta somente os metadados de contagem, nunca carrega lotes extras.
+  async function refreshArchiveTotal() {
+    if (!state.signedIn || archive.totalRecords !== null || state.status?.acervo?.configured === false) return;
+    const revision = sessionRevision;
+    try {
+      const response = await call('fontes.status', {});
+      const status = await response.json();
+      if (revision !== sessionRevision || !state.signedIn) return;
+      if (status.state === 'available') archive.totalRecords = archiveInteger(status.total_records);
+      if ($('export-dialog').open) exportSettings();
+    } catch (_error) { /* Sem contagem disponível: não estima nem inventa um total. */ }
   }
 
   function exportSettings() {
@@ -887,6 +947,14 @@
     quantity.required = !all.checked;
     quantity.setAttribute('aria-invalid', String(!all.checked && !valid));
     all.disabled = busy || !canExportResults();
+    const choice = $('export-all-choice');
+    if (choice) {
+      choice.style.setProperty('border-color', all.checked ? '#4263eb' : 'rgba(127,127,127,.25)', 'important');
+      choice.style.setProperty('background', all.checked ? 'rgba(66,99,235,.06)' : 'transparent', 'important');
+      choice.style.setProperty('cursor', all.disabled ? 'default' : 'pointer', 'important');
+      choice.style.opacity = all.disabled ? '.65' : '1';
+    }
+    renderExportBaseTotals();
     for (const input of $('export-form').querySelectorAll('input[name="export-format"]')) input.disabled = busy;
     $('export-submit').textContent = busy ? 'Preparando arquivo…' : 'Baixar ' + (format === 'pdf' ? 'PDF' : 'Excel');
     $('export-submit').disabled = busy || !valid || !canExportResults();
@@ -1111,7 +1179,7 @@
       const response = await call('status');
       const status = await response.json();
       if (revision !== sessionRevision || !state.signedIn || status.auth_required !== false) return;
-      state.status = {...state.status, exportacao_unificada: status.exportacao_unificada || null};
+      state.status = {...state.status, ...status, exportacao_unificada: status.exportacao_unificada || null};
       if ($('export-dialog').open) exportSettings();
     } catch (_error) { /* O modo local continua disponível. */ }
   }
@@ -1209,6 +1277,7 @@
     exportSettings();
     openDialog('export-dialog');
     void refreshExportCapability();
+    void refreshArchiveTotal();
   });
   $('export-form').addEventListener('input', exportSettings);
   $('export-form').addEventListener('change', exportSettings);
