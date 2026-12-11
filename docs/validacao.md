@@ -4,6 +4,8 @@ Ambiente de desenvolvimento: Windows, CPython 3.14 e ambiente virtual local; dep
 
 ## Verificações realizadas
 
+Correção da busca de pessoas após a tentativa de combinar respostas: a tela voltou a aguardar `pessoas.buscar` dentro do tratamento de erros e a consumir `people`, `has_more` e `next_cursor`. A chamada com variáveis de outra tela foi removida; não há combinação entre pessoas e registros brutos. Os 28 testes da interface passaram no Windows e no Linux/WSL com Python 3.12.16. A nova regressão executa os scripts reais com respostas fictícias: uma sessão antes válida recebe 401, abre o login, limpa a chave digitada e retoma a mesma pesquisa após autenticar, sem rejeição de Promise não tratada. A validação do servidor e as chaves distintas foram preservadas.
+
 **899 testes automatizados foram executados: 888 passaram e 11 foram ignorados** no Windows: sete exigem links simbólicos indisponíveis neste ambiente, três exigem SIGSEGV POSIX e um exige CPython 3.12/Linux com alocador de depuração. Também foram executadas as verificações por CLI e HTTP abaixo.
 
 - Testes automatizados de importação CSV/JSONL, normalização, zeros iniciais, lotes, fontes mistas, falhas e publicação de versões.

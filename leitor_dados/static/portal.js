@@ -235,33 +235,8 @@
     showNotice('');
     setLoading(true);
     try {
-      const [response1, response2] = await Promise.all([
-        call('pessoas.buscar', { filters, limit: 25, cursor }, { signal: controller.signal }),
-        call('fontes.buscar', { q: job.query, after_id: after, limit: 25 - job.records.length }, { signal: controller.signal }),
-      ]);
-
-      const [result1, result2] = await Promise.all([
-        response1.json(),
-        response2.json(),
-      ]);
-
-      const extractList = (data) => {
-        if (Array.isArray(data)) return data;
-        if (Array.isArray(data?.items)) return data.items;
-        if (Array.isArray(data?.records)) return data.records;
-        if (Array.isArray(data?.results)) return data.results;
-        return [];
-      };
-
-      const pessoas = extractList(result1).map((item) => ({ ...item, origem: 'pessoas.buscar' }));
-      const fontes = extractList(result2).map((item) => ({ ...item, origem: 'fontes.buscar' }));
-
-      const result = {
-        items: [...pessoas, ...fontes],
-        pessoas: result1,
-        fontes: result2,
-        total: pessoas.length + fontes.length,
-      };
+      const response = await call('pessoas.buscar', {filters, limit: 25, cursor}, {signal: controller.signal});
+      const result = await response.json();
       if (generation !== state.generation) return;
       setSignedIn(true);
       state.filters = {...filters};
