@@ -72,6 +72,21 @@ O índice usa WAL e transações com `synchronous=FULL`, permitindo consultas ao
 
 Corrupção SQLite e registros ausentes ou inconsistentes dentro de um lote de origem validado deixam o restante daquele lote explicitamente não indexado. Erros de metadados, mudança de arquivo e I/O não são tratados como intervalos puláveis. Nenhum registro original é apagado, movido ou reparado.
 
+## Após reiniciar e remontar o mesmo HD
+
+O índice compara a identidade do arquivo da origem, incluindo dispositivo e inode. Se a montagem atribuir outro inode ao mesmo arquivo, a consulta pode retornar `stale`, mesmo mantendo caminho, tamanho e data. A revalidação explícita abaixo é destinada à remontagem conhecida do mesmo arquivo, sem edição ou substituição da origem:
+
+```bash
+"$PROJETO/.venv-acervo-31216/bin/python" "$PROJETO/scripts/revalidar_indice_acervo.py" \
+  --database "$HD/Personas-reconstruida/Personas.sqlite" \
+  --index "$HD/Personas-reconstruida/Personas_Pesquisa.sqlite" \
+  --aceitar-remontagem
+```
+
+O comando abre a origem somente para leitura, valida esquemas, Unicode, caminho, tamanho, data e contadores dos lotes e fontes. Usa a mesma reserva de escritor da indexação, preserva as postagens, o checkpoint e os intervalos não indexados e muda somente a identificação e os metadados de proveniência do índice. Não inicia nem refaz a indexação. Depois, atualize a página e faça uma nova busca. A cobertura continua sendo a parte já preparada; `building` não se torna `ready` por essa revalidação.
+
+Essa conferência de metadados **não é um checksum integral dos registros** nem valida páginas de dados corrompidas. Em índices antigos, sem uma impressão de controle anterior, a opção expressa que o operador reconhece a remontagem do mesmo arquivo. Uma impressão SHA-256 dos metadados de controle fica registrada para as próximas revalidações. O comando recusa tamanho, data, caminho ou contadores divergentes, estrutura inválida e diferenças na impressão de controle já registrada. Preserve o índice e seus journals/WAL em caso de falha.
+
 ## Repetir a comparação com dados fictícios
 
 ```bash
