@@ -1,8 +1,16 @@
 {
   "info": {
     "name": "Leitor de Dados - Pessoas e Acervo",
-    "description": "Duas APIs no mesmo portal. Importe no Insomnia como colecao Postman v2.1. Configure base_url e api_key no ambiente local; envie primeiro 01 - Entrar. O cookie da sessao autentica as demais chamadas. A chave deste arquivo esta vazia. Os valores de documento e consulta sao ficticios; substitua-os apenas no cliente local.",
+    "description": "Duas APIs no mesmo portal, protegidas por X-API-Key. Configure api_key com a chave de integracao portal-api.key, diferente da chave do site portal.key. Envie primeiro 01 - Entrar; mantenha o cookie recebido e o cabecalho em todas as chamadas. A chave deste arquivo esta vazia. Os exemplos de consulta sao ficticios.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "apikey",
+    "apikey": [
+      {"key": "key", "value": "X-API-Key", "type": "string"},
+      {"key": "value", "value": "{{api_key}}", "type": "string"},
+      {"key": "in", "value": "header", "type": "string"}
+    ]
   },
   "variable": [
     {"key": "base_url", "value": "http://127.0.0.1:18080", "type": "string"},
@@ -23,9 +31,9 @@
           "request": {
             "method": "POST",
             "header": [{"key": "Content-Type", "value": "application/json"}],
-            "body": {"mode": "raw", "raw": "{\n  \"api_key\": \"{{api_key}}\"\n}", "options": {"raw": {"language": "json"}}},
+            "body": {"mode": "raw", "raw": "{}", "options": {"raw": {"language": "json"}}},
             "url": "{{base_url}}/api/portal/session",
-            "description": "Preencha api_key apenas no ambiente local do Insomnia. Mantenha o armazenamento e envio de cookies habilitados. Nao configure Bearer ou X-API-Key: estas rotas usam o cookie criado por esta chamada."
+            "description": "Use Auth herdada da colecao: API Key X-API-Key com a chave portal-api.key. Corpo JSON vazio. O backend autentica internamente e retorna o cookie. Mantenha o cabecalho e o cookie nas proximas chamadas. A chave do site nao e enviada por este cliente."
           }
         },
         {

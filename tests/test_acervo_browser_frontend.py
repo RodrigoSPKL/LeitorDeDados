@@ -137,6 +137,8 @@ const context = {
     return setTimeout(callback, delay);
   },
   fetch: async (path, options = {}) => {
+    assert.ok(path.startsWith('/web/portal/'), 'The browser must use only its BFF');
+    path = path.replace('/web/portal/', '/api/portal/');
     const body = options.body ? JSON.parse(options.body) : null;
     calls.push({path, body, signal: options.signal, method: options.method});
     if (path === '/api/portal/status') return ok({state: ['disabled', 'service-ready'].includes(mode) ? 'ready' :

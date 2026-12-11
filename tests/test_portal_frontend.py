@@ -65,6 +65,8 @@ const context = {
   document, AbortController, URL, console,
   setTimeout() { throw new Error('Ready status must not schedule polling.'); },
   fetch: async (path, options) => {
+    assert.ok(path.startsWith('/web/portal/'), 'The browser must use only its BFF');
+    path = path.replace('/web/portal/', '/api/portal/');
     fetchCalls.push({path, options});
     if (path === '/api/portal/status') {
       return {ok: true, json: async () => ({state: 'ready', auth_required: true, indexed_documents: 42})};

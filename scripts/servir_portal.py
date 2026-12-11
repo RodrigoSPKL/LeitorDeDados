@@ -40,6 +40,8 @@ def main(argv=None):
     parser.add_argument("--acervo-scan", action="store_true", help="Permitir a varredura lenta em vez da busca indexada; uso explícito.")
     parser.add_argument("--acervo-only", action="store_true", help="Abrir somente a análise por fontes, sem índice de pessoas.")
     parser.add_argument("--key-file", type=Path, default=Path.home() / ".config" / "leitor-dados" / "portal.key")
+    parser.add_argument("--api-key-file", type=Path,
+                        help="Chave independente para integracoes; padrao: portal-api.key ao lado da chave do site.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
@@ -55,9 +57,12 @@ def main(argv=None):
         parser.error("Escolha --acervo-index ou --acervo-scan.")
     try:
         key = prepare_key(args.key_file)
+        api_key_file = args.api_key_file or args.key_file.with_name(args.key_file.stem + '-api' + args.key_file.suffix)
+        integration_key = prepare_key(api_key_file)
         import uvicorn
-        from leitor_dados.portal_api import create_portal_app
-        app = create_portal_app(args.database, args.index, api_key=key,
+        from leitor_dados.portal_gateway import create_portal_gateway
+        app = create_portal_gateway(database=args.database, index=args.index, api_key=key,
+                                integration_key=integration_key,
                                 acervo_database=args.acervo_database,
                                 acervo_index=args.acervo_index, acervo_scan=args.acervo_scan,
                                 search_enabled=bool(args.database) and not args.acervo_only)
@@ -69,6 +74,7 @@ def main(argv=None):
             print(f"API do acervo: POST http://{args.host}:{args.port}/api/portal/acervo/search", flush=True)
         print("Colecao para Insomnia: config/portal-insomnia.example.json", flush=True)
         print(f"Chave de acesso guardada em: {args.key_file}", flush=True)
+        print(f"Chave X-API-Key para Insomnia guardada em: {api_key_file}", flush=True)
         uvicorn.run(app, host=args.host, port=args.port, access_log=False, proxy_headers=False, log_level="warning")
     except (OSError, ValueError, ImportError):
         print("Não foi possível iniciar. Confira as dependências do portal, a chave e as permissões.", file=sys.stderr)

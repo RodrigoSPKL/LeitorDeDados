@@ -120,8 +120,18 @@ class AcervoIndexedApiTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["host"], "127.0.0.1")
             with TestClient(run.call_args.args[0]) as client:
                 key = (Path(folder) / "key").read_text().strip()
-                client.post("/api/portal/session", json={"api_key": key})
-                self.assertEqual(client.get("/api/portal/acervo/status").json()["search_index"]["state"], "ready")
+                client.post("/web/portal/session", json={"api_key": key})
+                self.assertEqual(client.get("/web/portal/acervo/status").json()["search_index"]["state"], "ready")
+                web = client.post("/web/portal/acervo/search", json={"q": "FICTITIOUS"})
+                self.assertEqual(web.status_code, 200)
+                self.assertEqual(web.json()["mode"], "indexed")
+                integration_key = (Path(folder) / "key-api").read_text().strip()
+                self.assertNotEqual(integration_key, key)
+                headers = {"X-API-Key": integration_key}
+                self.assertEqual(client.post("/api/portal/session", json={}, headers=headers).status_code, 200)
+                native = client.post("/api/portal/acervo/search", json={"q": "FICTITIOUS"}, headers=headers)
+                self.assertEqual(native.status_code, 200)
+                self.assertEqual(native.json()["records"], web.json()["records"])
 
     def test_build_cli_prepares_and_reuses_index_without_exposing_source_rows(self):
         before = self.fingerprint()

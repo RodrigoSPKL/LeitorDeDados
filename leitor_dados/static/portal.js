@@ -86,7 +86,8 @@
   async function request(path, options = {}) {
     let response;
     try {
-      response = await fetch(path, {credentials: 'same-origin', cache: 'no-store', ...options});
+      const webPath = path.startsWith('/api/portal/') ? '/web/portal/' + path.slice('/api/portal/'.length) : path;
+      response = await fetch(webPath, {credentials: 'same-origin', cache: 'no-store', ...options});
     } catch (error) {
       if (error.name === 'AbortError') throw error;
       throw new Error('Não foi possível conectar ao Acervo. Confira sua conexão e tente novamente.');

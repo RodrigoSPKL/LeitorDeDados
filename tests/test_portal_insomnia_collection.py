@@ -6,7 +6,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from leitor_dados.portal_api import create_portal_app
+from leitor_dados.portal_gateway import create_portal_gateway
 from tests import test_acervo_portal_api as archives
 from tests import test_portal_api as people
 
@@ -28,7 +28,9 @@ class PortalInsomniaCollectionTests(unittest.TestCase):
         self.assertEqual(values['api_key'], '')
         self.assertEqual(values['base_url'], 'http://127.0.0.1:18080')
         self.assertTrue(collection['info']['schema'].endswith('/v2.1.0/collection.json'))
-        values['api_key'] = people.KEY
+        values['api_key'] = people.KEY + '_INTEGRATION'
+        auth = {row['key']: row['value'] for row in collection['auth']['apikey']}
+        self.assertEqual(auth, {'key': 'X-API-Key', 'value': '{{api_key}}', 'in': 'header'})
         requests = [item['request'] for group in collection['item'] for item in group['item']]
 
         def render(text):
@@ -43,7 +45,7 @@ class PortalInsomniaCollectionTests(unittest.TestCase):
             if 'body' in request:
                 self.assertIn({'key': 'Content-Type', 'value': 'application/json'}, request['header'])
                 options['json'] = json.loads(render(request['body']['raw']))
-            return client.request(request['method'], path, **options)
+            return client.request(request['method'], path, headers={auth['key']: render(auth['value'])}, **options)
 
         sign_in = next(r for r in requests if r['method'] == 'POST' and r['url'].endswith('/session'))
         sign_out = next(r for r in requests if r['method'] == 'DELETE')
@@ -51,7 +53,8 @@ class PortalInsomniaCollectionTests(unittest.TestCase):
         private = [r for r in examples if r['url'].split('{{base_url}}')[-1]
                    not in {'/health/live', '/api/portal/status'}]
         archive, persons = FakeIndexedAcervo(), people.FakeSearch()
-        app = create_portal_app(api_key=people.KEY, store=persons, acervo_store=archive)
+        app = create_portal_gateway(api_key=people.KEY, integration_key=values['api_key'],
+                                    store=persons, acervo_store=archive)
         with TestClient(app) as client:
             for request in private:
                 self.assertEqual(call(client, request).status_code, 401)
@@ -66,7 +69,7 @@ class PortalInsomniaCollectionTests(unittest.TestCase):
                     response = call(client, request)
                     self.assertEqual(response.status_code, 200, response.text[:100] if response.status_code != 200 else '')
                     self.assertEqual(response.headers['cache-control'], 'no-store')
-            self.assertFalse(client.get('/api/portal/status').json()['auth_required'])
+            self.assertFalse(client.get('/api/portal/status', headers={'X-API-Key': values['api_key']}).json()['auth_required'])
             self.assertTrue(any(item[0] == 'global_search' for item in archive.calls))
             self.assertTrue(persons.calls)
             self.assertEqual(call(client, sign_out).status_code, 200)

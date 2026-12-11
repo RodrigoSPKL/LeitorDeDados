@@ -2,7 +2,18 @@
 
 O portal abre a base final `DF_Unificada.sqlite` no Linux e oferece pesquisa por documento, nome, telefone e endereço, com resultados agrupados por documento. A interface tem filtros combináveis, detalhes por pessoa e exportação em Excel ou PDF. Não exige Docker e não publica os registros em um site externo.
 
-O mesmo servidor também oferece as APIs de pessoas e análise de fontes para clientes HTTP. Para usar sem navegador, veja [APIs no Insomnia](api-insomnia.md) e a [coleção importável](../config/portal-insomnia.example.json). A autenticação usa a mesma chave, enviada ao endpoint de sessão, e cookies próprios do cliente.
+O mesmo servidor também oferece as APIs de pessoas e análise de fontes para clientes HTTP. Para usar sem navegador, veja [APIs no Insomnia](api-insomnia.md) e a [coleção importável](../config/portal-insomnia.example.json). A integração usa sua própria chave `portal-api.key` no cabeçalho `X-API-Key`, além de uma sessão própria do cliente. O navegador usa apenas a camada web `/web/portal/...`, com sua sessão assinada; as chamadas à API privada e aos bancos ficam no backend.
+
+```mermaid
+flowchart LR
+    Browser[Navegador] --> Web[Backend web com sessão]
+    Insomnia[Insomnia] --> Gateway[Gateway com chave de integração e sessão]
+    Web --> Private[API privada ASGI no mesmo processo]
+    Gateway --> Private
+    Private --> SQLite[Bancos e índices SQLite]
+```
+
+O processo continua usando uma única porta, normalmente 8080. Endereços das chamadas web são visíveis no navegador; os controles de acesso e as credenciais de integração ficam no servidor. Ao atualizar para essa separação, entre novamente no site, reimporte a coleção do Insomnia e use a nova chave `portal-api.key` para a integração. A chave antiga `portal.key` permanece sendo a do site. A atualização não exige refazer os índices.
 
 O portal usa dois arquivos no HD:
 
@@ -28,9 +39,9 @@ git -C "$PROJETO" pull --ff-only &&
 
 O serviço abre em **http://127.0.0.1:8080/** no próprio Linux. A chave de acesso permanece no arquivo privado `$HOME/.config/leitor-dados/portal.key`; o servidor informa seu caminho. Use `cat "$HOME/.config/leitor-dados/portal.key"` no Linux para entrar na tela. A chave não é gravada no navegador. Para manter o servidor após sair do SSH, execute-o na sessão `tmux` descrita abaixo. Se já houver um portal nessa porta, encerre o servidor anterior no terminal dele e inicie o comando atualizado.
 
-Para manter também a pesquisa e as exportações de pessoas, use o comando anterior de `servir_portal.py` com `--database` e `--index`, acrescente `--acervo-database CAMINHO` e omita `--acervo-only`. A configuração equivalente da aplicação é `PORTAL_ACERVO_DATABASE`. Todos os endpoints da análise exigem a mesma sessão autenticada do portal; a resposta pública de status informa somente se essa visão está configurada.
+Para manter também a pesquisa e as exportações de pessoas, use o comando anterior de `servir_portal.py` com `--database` e `--index`, acrescente `--acervo-database CAMINHO` e omita `--acervo-only`. A configuração equivalente da aplicação é `PORTAL_ACERVO_DATABASE`. Todos os endpoints de análise exigem sessão autenticada; a API de integração também exige sua chave própria. A resposta pública de status da camada web informa somente se essa visão está configurada.
 
-As duas abas têm disponibilidade independente. O indicador do rodapé acompanha a aba selecionada. Se a pesquisa de pessoas estiver indisponível, consulte `curl -sS http://127.0.0.1:8080/api/portal/status` no Linux: `missing` significa que o servidor não encontrou o arquivo passado em `--index`; `indexing`, que há uma preparação parcial; `disabled`, que a pesquisa de pessoas não foi habilitada. O índice do acervo não substitui `DF_Pesquisa.sqlite`. Para um índice de pessoas ausente, execute a preparação descrita na seção 2 e atualize a página após a conclusão.
+As duas abas têm disponibilidade independente. O indicador do rodapé acompanha a aba selecionada. Se a pesquisa de pessoas estiver indisponível, consulte `curl -sS http://127.0.0.1:8080/web/portal/status` no Linux: `missing` significa que o servidor não encontrou o arquivo passado em `--index`; `indexing`, que há uma preparação parcial; `disabled`, que a pesquisa de pessoas não foi habilitada. O índice do acervo não substitui `DF_Pesquisa.sqlite`. Para um índice de pessoas ausente, execute a preparação descrita na seção 2 e atualize a página após a conclusão.
 
 Na tela, procure a fonte pelo nome do arquivo ou pelo ID, selecione-a e navegue pelas páginas de registros. O campo de ID inicial permite tentar um trecho posterior quando uma página estiver indisponível. Cada registro mostra ID, ordem na fonte, tabela de origem, tipo e uma prévia dos campos ou texto. A prévia tem limite de 8.192 caracteres; anexos binários mostram apenas o tamanho, sem carregar ou executar seu conteúdo. Arquivos, SQL e HTML armazenados são exibidos como texto.
 

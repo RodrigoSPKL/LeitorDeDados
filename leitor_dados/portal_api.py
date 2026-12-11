@@ -24,6 +24,12 @@ from .portal_search import PortalSearch
 COOKIE = "leitor_portal_session"
 SESSION_SECONDS = 8 * 60 * 60
 STATIC = Path(__file__).with_name("static")
+PORTAL_HEADERS = {
+    "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+}
 
 
 class Filters(BaseModel):
@@ -95,7 +101,7 @@ class AcervoGlobalSearchBody(BaseModel):
 class PortalBodyLimit(SearchBodyLimit):
     async def __call__(self, scope, receive, send):
         # Reuse the bounded receive implementation without changing its legacy API.
-        if scope["type"] == "http" and scope.get("method") == "POST" and scope.get("path", "").startswith("/api/portal/"):
+        if scope["type"] == "http" and scope.get("method") == "POST" and scope.get("path", "").startswith(("/api/portal/", "/web/portal/")):
             replaced = dict(scope, path="/v1/search")
 
             async def application(_scope, replay, output):
@@ -184,12 +190,7 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
             if request.headers.get("sec-fetch-site") == "cross-site" or origin and origin != str(request.base_url).rstrip("/"):
                 return JSONResponse(status_code=403, content={"detail": "Origem da solicitação não permitida."})
         response = await call_next(request)
-        response.headers.update({
-            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-            "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-            "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        })
+        response.headers.update(PORTAL_HEADERS)
         return response
 
     @app.exception_handler(RequestValidationError)
