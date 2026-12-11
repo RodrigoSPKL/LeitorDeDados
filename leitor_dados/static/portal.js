@@ -7,6 +7,7 @@
 
 
 
+
 (() => {
   'use strict';
 
@@ -17,13 +18,13 @@
   const numberFormat = new Intl.NumberFormat('pt-BR');
   const extensionListeners = {session: [], status: []};
   let sessionRevision = 0;
-  const state = {filters: null, people: [], history: [null], page: 0, next: null, controller: null, generation: 0, signedIn: false, pending: null, status: null, exportController: null, detailController: null, loginController: null, peopleLoading: false, peopleSearched: false, peopleFailed: false};
+  const state = {filters: null, people: [], history: [null], page: 0, next: null, controller: null, generation: 0, signedIn: false, pending: null, status: null, exportController: null, detailController: null, loginController: null, peopleLoading: false, peopleSearched: false, peopleFailed: false, peopleHasMore: null, peopleTotalMatches: null};
   const serviceStatus = {active: 'people', people: {label: 'Verificando disponibilidade', kind: ''}, acervo: {label: 'Análise de fontes não configurada', kind: ''}};
 
   // Resultados das duas APIs na mesma lista. A segunda API lê um lote por vez.
   const ARCHIVE_PAGE_SIZE = 25;
   const ARCHIVE_INDEX_STATES = new Set(['building', 'ready', 'partial']);
-  const archive = {job: null, detailOpen: false, totalRecords: null};
+  const archive = {job: null, detailOpen: false};
   // Exportações além do lote carregado exigem uma capacidade explicitamente
   // autorizada pelo backend. Não se percorrem os cursores de busca para exportar.
   const EXPORT_ACTION = 'resultados.exportar';
@@ -36,6 +37,15 @@
     if (!/^\d{1,16}$/.test(String(value))) return null;
     const parsed = Number(value);
     return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+
+  // Contrato opcional de contagem das BUSCAS, não do status geral.
+  // total_matches deve contar somente os resultados exportáveis da consulta
+  // atual; total_matches_exact confirma a exatidão e a cobertura completa.
+  function exactSearchCount(result, loaded) {
+    if (result?.total_matches_exact !== true) return null;
+    const count = archiveInteger(result.total_matches);
+    return count !== null && count >= loaded ? count : null;
   }
 
   function archiveQuery(filters) {
@@ -71,7 +81,7 @@
     resetArchiveSearch();
     const {query, scope} = archiveQuery(filters);
     const job = {filters: {...filters}, query, scope, cursor: 0, page: 0, batches: 0,
-      records: [], gaps: 0, mode: 'unknown', indexState: null,
+      records: [], gaps: 0, totalMatches: null, coverageIncomplete: false, mode: 'unknown', indexState: null,
       checked: false, hasMore: true, running: false, blocked: false,
       phase: 'idle', error: '', controller: null};
     archive.job = job;
@@ -265,7 +275,6 @@
         const statusResponse = await call('fontes.status', {}, {signal: controller.signal});
         const status = await statusResponse.json();
         if (!archiveCurrent(job, controller)) return;
-        archive.totalRecords = status.state === 'available' ? archiveInteger(status.total_records) : null;
         if (status.state !== 'available') throw new Error('O acervo está indisponível no momento.');
         const indexed = Object.prototype.hasOwnProperty.call(status, 'search_index');
         job.mode = indexed ? 'indexed' : 'scan';
@@ -310,7 +319,16 @@
       job.records = records;
       job.page = job.batches;
       job.batches += 1;
-      job.gaps = Array.isArray(result.skipped_ranges) ? result.skipped_ranges.length : 0;
+      job.gaps += Array.isArray(result.skipped_ranges) ? result.skipped_ranges.length : 0;
+      job.coverageIncomplete = job.coverageIncomplete || job.gaps > 0 ||
+        ['building', 'partial'].includes(job.indexState) ||
+        Boolean(result.scan_limited && !result.has_more);
+      // Sem paginação extra. Uma resposta final no primeiro lote também
+      // permite conhecer a quantidade exata de linhas exportáveis exibidas.
+      const exact = exactSearchCount(result, records.length);
+      if (job.coverageIncomplete) job.totalMatches = null;
+      else if (job.batches === 1 && result.has_more === false) job.totalMatches = records.length;
+      else if (exact !== null) job.totalMatches = exact;
       job.cursor = result.has_more ? next : position;
       job.hasMore = Boolean(result.has_more);
       job.phase = job.hasMore ? 'batch' : 'complete';
@@ -336,6 +354,8 @@
     state.people = [];
     state.peopleSearched = false;
     state.peopleFailed = false;
+    state.peopleHasMore = null;
+    state.peopleTotalMatches = null;
     state.page = 0;
     state.next = null;
     state.history = [null];
@@ -411,7 +431,6 @@
     $('session-label').textContent = value ? 'Sair' : 'Entrar';
     $('session-button').setAttribute('aria-label', value ? 'Sair do Acervo' : 'Entrar no Acervo');
     if (changed && !value) {
-      archive.totalRecords = null;
       if (state.status) state.status = {...state.status, exportacao_unificada: null};
       state.generation += 1;
       if (state.controller) state.controller.abort();
@@ -618,6 +637,11 @@
       if (generation !== state.generation || controller.signal.aborted) return;
       setSignedIn(true);
       state.people = Array.isArray(result.people) ? result.people : [];
+      state.peopleHasMore = result.has_more === false ? false : result.has_more === true ? true : null;
+      const exact = exactSearchCount(result, state.people.length);
+      if (page === 0 && state.peopleHasMore === false && Array.isArray(result.people)) {
+        state.peopleTotalMatches = state.people.length;
+      } else if (exact !== null) state.peopleTotalMatches = exact;
       state.next = result.has_more ? result.next_cursor || null : null;
       state.page = page;
       if (page === 0) state.history = [null];
@@ -631,6 +655,8 @@
       if (error.status === 401) requireSearchLogin(filters);
       else {
         state.peopleFailed = true;
+        state.peopleHasMore = null;
+        state.peopleTotalMatches = null;
         state.people = [];
         state.next = null;
         showNotice(error.message || 'Não foi possível pesquisar. Confira sua conexão.');
@@ -654,6 +680,8 @@
     state.people = [];
     state.peopleSearched = false;
     state.peopleFailed = false;
+    state.peopleHasMore = null;
+    state.peopleTotalMatches = null;
     state.page = 0;
     state.next = null;
     state.history = [null];
@@ -865,7 +893,8 @@
       totals.id = 'export-base-totals';
       totals.setAttribute('aria-live', 'polite');
       totals.style.cssText = 'display:grid;gap:5px;box-sizing:border-box;width:100%;margin:10px 0 0;padding:12px;border:1px solid rgba(127,127,127,.18);border-radius:9px;';
-      const caption = node('span', '', 'Total informado pelas bases');
+      const caption = node('span', '', 'Resultados da pesquisa atual');
+      caption.id = 'export-search-total-caption';
       caption.style.cssText = 'font-size:12px;font-weight:500;opacity:.8;';
       const value = node('strong', '', '—');
       value.id = 'export-base-total-value';
@@ -873,7 +902,8 @@
       const breakdown = node('span', '', '');
       breakdown.id = 'export-base-total-breakdown';
       breakdown.style.cssText = 'font-size:12px;line-height:1.4;';
-      const note = node('span', '', 'Documentos indexados + registros do acervo, sem deduplicação. Não representa a quantidade de resultados da pesquisa.');
+      const note = node('span', '', '');
+      note.id = 'export-search-total-note';
       note.style.cssText = 'font-size:11px;line-height:1.4;opacity:.7;';
       totals.append(caption, value, breakdown, note);
       label.insertAdjacentElement('afterend', totals);
@@ -881,35 +911,41 @@
     return {quantity, all};
   }
 
-  function renderExportBaseTotals() {
-    const peopleTotal = archiveInteger(state.status?.indexed_documents);
-    const archiveTotal = archive.totalRecords;
-    const combined = peopleTotal !== null && archiveTotal !== null && Number.isSafeInteger(peopleTotal + archiveTotal)
-      ? peopleTotal + archiveTotal : null;
-    $('export-base-total-value').textContent = combined === null ? 'Indisponível' : numberFormat.format(combined);
-    $('export-base-total-breakdown').textContent = 'Pessoas: ' + (peopleTotal === null ? 'não informado' : numberFormat.format(peopleTotal)) +
-      ' · Acervo: ' + (archiveTotal === null ? 'não informado' : numberFormat.format(archiveTotal));
+  function searchExportTotals() {
+    const job = archive.job;
+    const peopleLoaded = state.people.length;
+    const archiveLoaded = job?.records.length || 0;
+    const loaded = peopleLoaded + archiveLoaded;
+    const peopleTotal = state.peopleSearched && !state.peopleLoading && !state.peopleFailed
+      ? state.peopleTotalMatches : null;
+    const archiveTotal = job && !job.running && !job.blocked && job.phase !== 'error' &&
+      !job.coverageIncomplete ? job.totalMatches : null;
+    const exact = peopleTotal !== null && archiveTotal !== null &&
+      Number.isSafeInteger(peopleTotal + archiveTotal) ? peopleTotal + archiveTotal : null;
+    const completeInMemory = exact !== null && exact === loaded && state.page === 0 &&
+      state.peopleHasMore === false && job?.batches === 1 && job.hasMore === false;
+    return {peopleLoaded, archiveLoaded, loaded, peopleTotal, archiveTotal, exact, completeInMemory};
   }
 
-  // Consulta somente os metadados de contagem, nunca carrega lotes extras.
-  async function refreshArchiveTotal() {
-    if (!state.signedIn || archive.totalRecords !== null || state.status?.acervo?.configured === false) return;
-    const revision = sessionRevision;
-    try {
-      const response = await call('fontes.status', {});
-      const status = await response.json();
-      if (revision !== sessionRevision || !state.signedIn) return;
-      if (status.state === 'available') archive.totalRecords = archiveInteger(status.total_records);
-      if ($('export-dialog').open) exportSettings();
-    } catch (_error) { /* Sem contagem disponível: não estima nem inventa um total. */ }
+  function renderExportSearchTotals(totals) {
+    const {peopleLoaded, archiveLoaded, loaded, peopleTotal, archiveTotal, exact} = totals;
+    $('export-search-total-caption').textContent = exact === null
+      ? 'Resultados carregados da pesquisa' : 'Total de resultados da pesquisa';
+    $('export-base-total-value').textContent = numberFormat.format(exact === null ? loaded : exact);
+    $('export-base-total-breakdown').textContent = 'Pessoas: ' + numberFormat.format(peopleTotal === null ? peopleLoaded : peopleTotal) +
+      (peopleTotal === null ? ' carregadas' : '') + ' · Acervo: ' + numberFormat.format(archiveTotal === null ? archiveLoaded : archiveTotal) +
+      (archiveTotal === null ? ' carregados' : '');
+    $('export-search-total-note').textContent = exact === null
+      ? 'Total exato da pesquisa ainda não informado pelas APIs. O número acima corresponde aos resultados carregados, não à base inteira.'
+      : 'Contagem dos filtros ativos, somando pessoas e registros do acervo, sem deduplicação entre bases. ' +
+        numberFormat.format(loaded) + ' registro(s) carregado(s) neste lote.';
   }
 
   function exportSettings() {
     const format = $('export-form').querySelector('input[name="export-format"]:checked')?.value === 'pdf' ? 'pdf' : 'xlsx';
-    const peopleCount = state.people.length;
-    const recordsCount = archive.job?.records.length || 0;
-    const total = peopleCount + recordsCount;
-    const partial = Boolean(state.next || archive.job?.hasMore || state.page > 0 || (archive.job?.batches || 0) > 1);
+    const totals = searchExportTotals();
+    const {peopleLoaded: peopleCount, archiveLoaded: recordsCount, loaded: total} = totals;
+    const partial = !totals.completeInMemory;
     const warning = Boolean(state.peopleFailed || archive.job?.phase === 'error' || archive.job?.blocked || archive.job?.gaps ||
       ['building', 'partial'].includes(archive.job?.indexState));
     const capability = serverExportCapability(format);
@@ -919,9 +955,10 @@
     // Quando o usuário pede todos, não confundir a página exibida com o total
     // da pesquisa. Se todas as respostas já estiverem completas, exportar localmente.
     const remote = all.checked ? partial || warning : requested !== null && requested > total && (partial || warning);
-    const limit = all.checked ? (remote ? null : total) : requested === null ? null : remote ? requested : Math.min(requested, total);
+    const limit = all.checked ? (remote ? null : total) : requested === null ? null :
+      remote ? (totals.exact === null ? requested : Math.min(requested, totals.exact)) : Math.min(requested, total);
     const valid = all.checked ? (remote ? Boolean(capability?.allowAll) : total > 0) :
-      requested !== null && (remote ? Boolean(capability && requested <= capability.max) : limit > 0);
+      requested !== null && (remote ? Boolean(capability && limit > 0 && limit <= capability.max) : limit > 0);
     let message;
     if (!all.checked && requested === null) {
       message = 'Digite uma quantidade inteira maior que zero.';
@@ -930,7 +967,7 @@
         'É necessário implementar e autorizar resultados.exportar no backend. Nenhum download parcial será iniciado para esta opção.';
     } else if (remote && all.checked && !capability.allowAll) {
       message = 'A sua sessão não possui autorização para exportar todos os resultados neste formato.';
-    } else if (remote && !all.checked && requested > capability.max) {
+    } else if (remote && !all.checked && limit > capability.max) {
       message = 'O limite autorizado pelo servidor neste formato é ' + numberFormat.format(capability.max) + ' registro(s).';
     } else if (remote) {
       message = 'Exportação das duas bases no servidor: ' + (all.checked ? 'todos os resultados autorizados' : 'até ' + numberFormat.format(limit) + ' registro(s)') +
@@ -938,7 +975,7 @@
     } else {
       message = 'Exportação de ' + numberFormat.format(limit || 0) + ' registro(s) ' + (all.checked ? 'da pesquisa concluída' : 'do lote exibido, na ordem da lista') + '. ' +
         numberFormat.format(peopleCount) + ' pessoa(s) e ' + numberFormat.format(recordsCount) + ' registro(s) do acervo carregados.';
-      if (!all.checked && requested > total) message += ' A pesquisa encontrou menos registros que a quantidade solicitada.';
+      if (!all.checked && requested > total) message += ' A pesquisa concluída contém menos registros que a quantidade solicitada.';
     }
     if (warning) message += ' Atenção: uma das consultas apresenta avisos de disponibilidade ou cobertura do índice.';
     $('export-scope').textContent = message;
@@ -954,7 +991,7 @@
       choice.style.setProperty('cursor', all.disabled ? 'default' : 'pointer', 'important');
       choice.style.opacity = all.disabled ? '.65' : '1';
     }
-    renderExportBaseTotals();
+    renderExportSearchTotals(totals);
     for (const input of $('export-form').querySelectorAll('input[name="export-format"]')) input.disabled = busy;
     $('export-submit').textContent = busy ? 'Preparando arquivo…' : 'Baixar ' + (format === 'pdf' ? 'PDF' : 'Excel');
     $('export-submit').disabled = busy || !valid || !canExportResults();
@@ -1277,7 +1314,6 @@
     exportSettings();
     openDialog('export-dialog');
     void refreshExportCapability();
-    void refreshArchiveTotal();
   });
   $('export-form').addEventListener('input', exportSettings);
   $('export-form').addEventListener('change', exportSettings);
@@ -1293,6 +1329,3 @@
   tip.textContent = 'Use partes do nome ou abreviações: av, qd, cj, st.';
   refreshStatus();
 })();
-
-
-
