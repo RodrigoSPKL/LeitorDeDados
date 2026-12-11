@@ -1,3 +1,8 @@
+
+
+
+
+
 (() => {
   'use strict';
 
@@ -9,6 +14,350 @@
   const extensionListeners = {session: [], status: []};
   const state = {filters: null, people: [], history: [null], page: 0, next: null, controller: null, generation: 0, signedIn: false, pending: null, status: null, exportController: null, detailController: null, loginController: null};
   const serviceStatus = {active: 'people', people: {label: 'Verificando disponibilidade', kind: ''}, acervo: {label: 'Análise de fontes não configurada', kind: ''}};
+
+  // Busca integrada no acervo: estado e cursor independentes da busca de pessoas.
+  const ARCHIVE_PAGE_SIZE = 25;
+  const ARCHIVE_WINDOWS_PER_RUN = 10;
+  const ARCHIVE_INDEX_STATES = new Set(['building', 'ready', 'partial']);
+  const archive = {job: null, ui: null};
+
+  function archiveCount(value) {
+    return Number.isSafeInteger(value) && value >= 0 ? numberFormat.format(value) : '—';
+  }
+
+  function archiveInteger(value) {
+    if (!/^\d{1,16}$/.test(String(value))) return null;
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+
+  function ensureArchiveUI() {
+    if (archive.ui) return archive.ui;
+    const root = node('section', 'unified-archive-results');
+    root.id = 'unified-archive-results';
+    root.hidden = true;
+    root.setAttribute('aria-labelledby', 'unified-archive-title');
+    root.style.marginTop = '2rem';
+    root.style.gridColumn = '1 / -1';
+    const title = node('h2', '', 'Registros do acervo');
+    title.id = 'unified-archive-title';
+    const scope = node('p', 'result-context');
+    const summary = node('p', 'result-context');
+    summary.setAttribute('role', 'status');
+    const warning = node('p', 'notice');
+    warning.hidden = true;
+    const list = node('div', 'archive-record-list');
+    const controls = node('div', 'archive-pagination');
+    const pause = node('button', 'text-button', 'Pausar busca no acervo');
+    const resume = node('button', 'text-button', 'Continuar busca no acervo');
+    pause.type = 'button'; resume.type = 'button';
+    pause.hidden = true; resume.hidden = true;
+    pause.addEventListener('click', pauseArchiveSearch);
+    resume.addEventListener('click', () => {
+      if (archive.job) runArchiveSearch(archive.job);
+    });
+    controls.append(pause, resume);
+    root.append(title, scope, summary, warning, list, controls);
+    // Usa a tela existente e não depende de alterações no HTML ou no segundo JS.
+    const host = $('people-view') || $('results-list').parentElement;
+    host.append(root);
+    archive.ui = {root, scope, summary, warning, list, pause, resume};
+    return archive.ui;
+  }
+
+  function archiveQuery(filters) {
+    // O endpoint fontes.buscar recebe q, e não o objeto filters de pessoas.buscar.
+    const priority = ['q', 'documento', 'telefone', 'nome', 'cep', 'endereco', 'bairro', 'cidade', 'uf'];
+    const selected = priority.find(key => {
+      const value = String(filters[key] || '').trim();
+      return value.length >= 3 && value.length <= 256;
+    });
+    if (!selected) return {query: '', scope: 'O acervo exige um termo de 3 a 256 caracteres.'};
+    const query = String(filters[selected]).trim();
+    const others = Object.keys(filters).filter(key => key !== selected);
+    const scope = 'Busca textual no acervo: ' + query + (others.length ?
+      ' · Os demais filtros se aplicam somente à busca de pessoas.' : '');
+    return {query, scope};
+  }
+
+  function resetArchiveSearch() {
+    const previous = archive.job;
+    archive.job = null;
+    if (previous && previous.controller) previous.controller.abort();
+    if (!archive.ui) return;
+    const ui = archive.ui;
+    ui.root.hidden = true;
+    ui.root.setAttribute('aria-busy', 'false');
+    ui.scope.textContent = '';
+    ui.summary.textContent = '';
+    ui.warning.textContent = '';
+    ui.warning.hidden = true;
+    ui.list.replaceChildren();
+    ui.pause.hidden = true;
+    ui.resume.hidden = true;
+  }
+
+  function startArchiveSearch(filters) {
+    resetArchiveSearch();
+    const ui = ensureArchiveUI();
+    const {query, scope} = archiveQuery(filters);
+    const job = {filters: {...filters}, query, scope, cursor: 0, page: 0, upper: 0,
+      records: [], seen: new Set(), scanned: 0, candidates: 0, skipped: 0, gaps: 0,
+      lastGapEnd: 0, mode: 'unknown', indexState: null, checked: false, hasMore: true,
+      running: false, blocked: false, phase: 'idle', error: '', controller: null};
+    archive.job = job;
+    ui.root.hidden = false;
+    if (!query) {
+      job.blocked = true;
+      job.hasMore = false;
+      job.phase = 'invalid-query';
+      renderArchiveSearch(job);
+      return;
+    }
+    if (state.status && state.status.acervo && state.status.acervo.configured === false) {
+      job.blocked = true;
+      job.phase = 'unavailable';
+      job.error = 'A consulta ao acervo não está configurada no servidor.';
+      renderArchiveSearch(job);
+      return;
+    }
+    runArchiveSearch(job);
+  }
+
+  function archiveCurrent(job, controller) {
+    return archive.job === job && job.controller === controller && !controller.signal.aborted;
+  }
+
+  function pauseArchiveSearch() {
+    const job = archive.job;
+    if (!job || !job.running) return;
+    const controller = job.controller;
+    job.controller = null;
+    job.running = false;
+    job.phase = 'paused';
+    if (controller) controller.abort();
+    renderArchiveSearch(job);
+  }
+
+  function renderArchiveSearch(job) {
+    if (archive.job !== job) return;
+    const ui = ensureArchiveUI();
+    ui.root.setAttribute('aria-busy', String(job.running));
+    ui.scope.textContent = job.scope;
+    const found = archiveCount(job.records.length) + ' registro(s) nesta página';
+    const examined = job.mode === 'indexed' ? archiveCount(job.candidates) + ' candidatos examinados no índice' :
+      archiveCount(job.scanned) + ' registros examinados';
+    const stats = ' · ' + found + ' · ' + examined + ' · ' + archiveCount(job.skipped) + ' linhas auxiliares ocultas';
+    const page = 'Página ' + archiveCount(job.page + 1);
+    if (job.phase === 'invalid-query') ui.summary.textContent = 'Busca no acervo não iniciada.';
+    else if (job.running) ui.summary.textContent = 'Pesquisando no acervo… · ' + page + stats;
+    else if (job.phase === 'complete') ui.summary.textContent = 'Busca no acervo concluída · ' + page + stats +
+      (job.records.length ? '' : ' · Nenhum registro exibível neste trecho.');
+    else if (job.phase === 'batch') ui.summary.textContent = page + stats + ' · Há mais resultados para consultar.';
+    else if (job.phase === 'paused') ui.summary.textContent = 'Busca no acervo pausada · ' + page + stats + ' · Pode haver mais resultados.';
+    else if (job.phase === 'error' || job.phase === 'unavailable') ui.summary.textContent = 'Consulta ao acervo interrompida · ' + page + stats;
+    else ui.summary.textContent = 'Preparando a busca no acervo…';
+    const warnings = [];
+    if (job.error) warnings.push(job.error);
+    if (job.gaps) warnings.push('A consulta pulou ' + archiveCount(job.gaps) + ' intervalo(s). Os resultados podem estar incompletos.');
+    if (job.indexState === 'building' || job.indexState === 'partial') warnings.push('O índice do acervo ainda não está completo; os resultados abrangem somente a parte consultável.');
+    ui.warning.textContent = warnings.join(' ');
+    ui.warning.hidden = !warnings.length;
+    ui.pause.hidden = !job.running;
+    ui.resume.hidden = job.running || !job.query || !job.hasMore || job.blocked;
+    ui.resume.textContent = job.records.length >= ARCHIVE_PAGE_SIZE ? 'Próximos resultados do acervo' : 'Continuar busca no acervo';
+  }
+
+  function archiveAddGaps(job, ranges) {
+    if (!Array.isArray(ranges)) return;
+    for (const range of ranges) {
+      const first = archiveInteger(range && range.from_id);
+      const last = archiveInteger(range && range.to_id);
+      if (first === null || last === null || first < 1 || last < first) { job.gaps += 1; continue; }
+      if (last <= job.lastGapEnd) continue;
+      job.gaps += 1;
+      job.lastGapEnd = last;
+    }
+  }
+
+  function archiveBlock(job, message) {
+    job.blocked = true;
+    const error = new Error(message);
+    throw error;
+  }
+
+  function hiddenArchiveRecord(record) {
+    if (record.text_truncated || record.binary_bytes || typeof record.data_preview !== 'string' || record.data_preview.length > 8192) return null;
+    try {
+      const data = JSON.parse(record.data_preview);
+      if (data === null || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 1 ||
+          !Object.prototype.hasOwnProperty.call(data, 'texto') || typeof data.texto !== 'string') return null;
+      if (data.texto === '') return 'empty';
+      const text = data.texto.trim();
+      if (text === 'Legal Entity Data - Basic' || text === '01 - Dados de Pessoa Física - Básico') return 'title';
+      return text && /^[\s\u2014\u00b7]+$/u.test(text) && text.replace(/\s/gu, '').length >= 3 ? 'separator' : null;
+    } catch (_error) { return null; }
+  }
+  function archiveRecordCard(record, query) {
+    const card = node('article', 'archive-record');
+    const heading = node('div', 'archive-record-heading');
+    heading.append(node('h3', '', 'Registro ' + archiveCount(record.id)), node('span', 'source-format', record.type || 'registro'));
+    card.append(heading, node('p', 'archive-record-context', 'Fonte ' + record.source_id + ' · Ordem ' + archiveCount(record.ordinal) +
+      (record.table ? ' · ' + record.table : '')));
+    const raw = typeof record.data_preview === 'string' ? record.data_preview.slice(0, 8192) : '';
+    if (!raw) card.append(node('p', 'binary-record', record.binary_bytes ? 'Conteúdo binário · ' + archiveCount(record.binary_bytes) + ' bytes. A prévia não abre anexos.' : 'Sem conteúdo textual neste registro.'));
+    else {
+      let data;
+      try { data = JSON.parse(raw); } catch (_error) { data = null; }
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        const fields = Object.entries(data);
+        const list = node('dl', 'archive-record-fields');
+        fields.slice(0, 64).forEach(([key, value]) => {
+          const field = node('div', 'archive-field');
+          const text = value === null ? 'Não informado' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+          field.append(node('dt', '', key), node('dd', '', text.slice(0, 8192)));
+          list.append(field);
+        });
+        card.append(list);
+        if (fields.length > 64) card.append(node('p', 'preview-note', 'Os primeiros 64 campos estão expandidos. Veja a prévia JSON para os demais.'));
+      } else card.append(node('pre', 'archive-raw', raw));
+      const detail = node('details', 'archive-json');
+      detail.append(node('summary', '', 'Ver prévia original'), node('pre', 'archive-raw', raw));
+      card.append(detail);
+      if (record.text_truncated) card.append(node('p', 'preview-note', 'Prévia limitada. O conteúdo completo permanece no banco.'));
+      if (query && record.text_truncated) card.append(node('p', 'preview-note', 'A busca considera o texto completo do registro; o termo pode estar fora desta prévia.'));
+    }
+    const source = record.source;
+    if (source && source.id != null) {
+      const origin = node('div', 'global-record-source');
+      origin.append(node('p', '', 'Fonte ' + source.id + ' · ' + (source.path || 'Arquivo de origem')));
+      card.append(origin);
+    }
+    return card;
+  }
+  async function runArchiveSearch(job) {
+    if (archive.job !== job || job.running || !job.hasMore || job.blocked || !job.query) return;
+    const ui = ensureArchiveUI();
+    if (job.records.length >= ARCHIVE_PAGE_SIZE) {
+      job.page += 1;
+      job.records = [];
+      job.seen = new Set();
+      ui.list.replaceChildren();
+    }
+    const controller = new AbortController();
+    job.controller = controller;
+    job.running = true;
+    job.phase = 'running';
+    job.error = '';
+    renderArchiveSearch(job);
+    try {
+      if (!job.checked) {
+        // Respeita a configuração do índice, como o segundo buscador original.
+        const statusResponse = await call('fontes.status', {}, {signal: controller.signal});
+        const status = await statusResponse.json();
+        if (!archiveCurrent(job, controller)) return;
+        if (status.state !== 'available') throw new Error('O acervo está indisponível no momento.');
+        const indexed = Object.prototype.hasOwnProperty.call(status, 'search_index');
+        job.mode = indexed ? 'indexed' : 'scan';
+        job.indexState = indexed && status.search_index ? status.search_index.state : null;
+        if (indexed && !ARCHIVE_INDEX_STATES.has(job.indexState)) {
+          archiveBlock(job, 'O índice do acervo não está disponível. Prepare o índice no servidor e inicie uma nova pesquisa.');
+        }
+        job.checked = true;
+      }
+      let windows = 0;
+      while (archiveCurrent(job, controller) && job.hasMore && job.records.length < ARCHIVE_PAGE_SIZE && windows < ARCHIVE_WINDOWS_PER_RUN) {
+        const after = job.cursor;
+        const limit = ARCHIVE_PAGE_SIZE - job.records.length;
+        windows += 1;
+
+        // SEGUNDA BUSCA: mesmo endpoint e parâmetros do segundo JavaScript.
+        const response = await call('fontes.buscar', {q: job.query, after_id: after, limit}, {signal: controller.signal});
+        const result = await response.json();
+        if (!archiveCurrent(job, controller)) return;
+        if (job.mode === 'indexed' && result.mode !== 'indexed') {
+          archiveBlock(job, 'A resposta não corresponde à busca indexada configurada. A leitura completa não será iniciada.');
+        }
+        if (result.mode === 'indexed') {
+          job.mode = 'indexed';
+          job.indexState = result.index && result.index.state;
+          if (!ARCHIVE_INDEX_STATES.has(job.indexState)) archiveBlock(job, 'O índice do acervo não está disponível. Prepare o índice e inicie uma nova pesquisa.');
+        } else job.mode = 'scan';
+
+        const next = result.has_more ? archiveInteger(result.next_after_id) : null;
+        const position = archiveInteger(result.cursor_position);
+        const upper = archiveInteger(result.upper_id);
+        const fetched = Array.isArray(result.records) ? result.records : [];
+        if ((result.has_more && (next === null || next <= after || next !== position)) ||
+            position === null || position < after || upper === null || position > upper ||
+            fetched.length > limit || result.query !== job.query) {
+          archiveBlock(job, 'O servidor retornou um cursor inválido. Inicie uma nova pesquisa.');
+        }
+        setSignedIn(true);
+        let hidden = 0;
+        for (const record of fetched) {
+          if (hiddenArchiveRecord(record)) { hidden += 1; continue; }
+          if (job.seen.has(record.id)) continue;
+          job.seen.add(record.id);
+          job.records.push(record);
+          ui.list.append(archiveRecordCard(record, job.query));
+        }
+        const scanned = Number.isSafeInteger(result.scanned_rows) && result.scanned_rows > 0 ? result.scanned_rows : 0;
+        job.scanned += scanned;
+        job.candidates += Number.isSafeInteger(result.candidate_rows) && result.candidate_rows >= 0 ? result.candidate_rows : job.mode === 'indexed' ? scanned : 0;
+        job.skipped += (Number.isSafeInteger(result.skipped_rows) && result.skipped_rows > 0 ? result.skipped_rows : 0) + hidden;
+        archiveAddGaps(job, result.skipped_ranges);
+        job.cursor = result.has_more ? next : position;
+        job.upper = upper;
+        job.hasMore = Boolean(result.has_more);
+        renderArchiveSearch(job);
+        if (job.hasMore && job.records.length < ARCHIVE_PAGE_SIZE) await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      if (!archiveCurrent(job, controller)) return;
+      // Limita o trabalho automático para não varrer toda a base sem controle.
+      job.phase = !job.hasMore ? 'complete' : job.records.length >= ARCHIVE_PAGE_SIZE ? 'batch' : 'paused';
+    } catch (error) {
+      if (!archiveCurrent(job, controller) || error.name === 'AbortError') return;
+      if (error.status === 401) {
+        requireSearchLogin(job.filters);
+        return;
+      }
+      job.phase = 'error';
+      job.error = error.message || 'Não foi possível consultar o acervo. Tente continuar a busca.';
+    } finally {
+      if (archiveCurrent(job, controller)) {
+        job.controller = null;
+        job.running = false;
+        renderArchiveSearch(job);
+      }
+    }
+  }
+
+  function clearPeopleResults() {
+    state.filters = null;
+    state.people = [];
+    state.page = 0;
+    state.next = null;
+    state.history = [null];
+    $('results-list').replaceChildren();
+    $('active-filters').replaceChildren();
+    $('active-filters').hidden = true;
+    $('results-toolbar').hidden = true;
+    $('empty-state').hidden = true;
+  }
+
+  function requireSearchLogin(filters) {
+    // Qualquer 401 cancela ambas as buscas; apenas uma intenção é retomada após login.
+    const retry = {...filters};
+    state.generation += 1;
+    if (state.controller) state.controller.abort();
+    state.controller = null;
+    resetArchiveSearch();
+    clearPeopleResults();
+    setLoading(false);
+    $('export-button').disabled = true;
+    requireLogin(() => search(retry));
+  }
 
   function renderServiceStatus() {
     const status = serviceStatus[serviceStatus.active];
@@ -58,6 +407,7 @@
     state.signedIn = value;
     $('session-label').textContent = value ? 'Sair' : 'Entrar';
     $('session-button').setAttribute('aria-label', value ? 'Sair do Acervo' : 'Entrar no Acervo');
+    if (changed && !value) resetArchiveSearch();
     if (changed) extensionListeners.session.forEach((listener) => listener(value));
   }
 
@@ -225,7 +575,7 @@
     return card;
   }
 
-  async function search(filters, cursor = null, page = 0) {
+  async function search(filters, cursor = null, page = 0, includeArchive = true) {
     const invalid = validateFilters(filters);
     if (invalid) { showNotice(invalid); return; }
     const generation = ++state.generation;
@@ -233,8 +583,12 @@
     const controller = new AbortController();
     state.controller = controller;
     showNotice('');
+    if (includeArchive) clearPeopleResults();
     setLoading(true);
+    // Uma pesquisa nova dispara ambas as consultas, sem bloquear uma pela outra.
+    if (includeArchive) startArchiveSearch(filters);
     try {
+      // PRIMEIRA BUSCA: preservada com os filtros e a paginação originais.
       const response = await call('pessoas.buscar', {filters, limit: 25, cursor}, {signal: controller.signal});
       const result = await response.json();
       if (generation !== state.generation) return;
@@ -260,10 +614,10 @@
       $('export-button').disabled = !state.people.length;
       renderFilterChips(filters);
       updateFilterCount();
-      $('live-status').textContent = state.people.length ? state.people.length + (state.people.length === 1 ? ' pessoa nesta página.' : ' pessoas nesta página.') : 'Nenhuma pessoa encontrada. Tente ajustar os filtros.';
+      $('live-status').textContent = state.people.length ? state.people.length + (state.people.length === 1 ? ' pessoa nesta página.' : ' pessoas nesta página.') : 'Nenhuma pessoa encontrada na base de pessoas. Confira também os registros do acervo.';
     } catch (error) {
       if (error.name === 'AbortError' || generation !== state.generation) return;
-      if (error.status === 401) requireLogin(() => search(filters, cursor, page));
+      if (error.status === 401) requireSearchLogin(filters);
       else showNotice(error.message || 'Não foi possível pesquisar. Confira sua conexão.');
     } finally {
       if (generation === state.generation) {
@@ -275,6 +629,7 @@
   }
 
   function resetSearch() {
+    resetArchiveSearch();
     state.generation += 1;
     if (state.controller) state.controller.abort();
     state.controller = null;
@@ -393,7 +748,7 @@
     if (Number($('export-limit').value) > maximum) $('export-limit').value = String(maximum);
     const limit = Number($('export-limit').value);
     const recordLimit = format === 'pdf' ? 10 : 100;
-    $('export-scope').textContent = 'Até ' + numberFormat.format(limit) + ' pessoas do filtro aplicado, a partir do início do resultado. Por pessoa: até ' + recordLimit + ' telefones, ' + recordLimit + ' endereços e ' + recordLimit + ' auxílios. O arquivo pode conter mais de uma linha por pessoa.';
+    $('export-scope').textContent = 'Exportação exclusiva da base de pessoas. Até ' + numberFormat.format(limit) + ' pessoas do filtro aplicado, a partir do início do resultado. Por pessoa: até ' + recordLimit + ' telefones, ' + recordLimit + ' endereços e ' + recordLimit + ' auxílios. O arquivo pode conter mais de uma linha por pessoa.';
     $('export-submit').textContent = 'Baixar ' + (format === 'pdf' ? 'PDF' : 'Excel');
     return {format, limit};
   }
@@ -463,8 +818,8 @@
   $('filter-toggle').addEventListener('click', () => toggleFilters());
   $('clear-button').addEventListener('click', resetSearch);
   $('adjust-filters').addEventListener('click', () => { toggleFilters(true); $('filter-documento').focus(); });
-  $('next-button').addEventListener('click', () => { if (state.next && state.filters) search({...state.filters}, state.next, state.page + 1); });
-  $('previous-button').addEventListener('click', () => { if (state.page > 0 && state.filters) search({...state.filters}, state.history[state.page - 1], state.page - 1); });
+  $('next-button').addEventListener('click', () => { if (state.next && state.filters) search({...state.filters}, state.next, state.page + 1, false); });
+  $('previous-button').addEventListener('click', () => { if (state.page > 0 && state.filters) search({...state.filters}, state.history[state.page - 1], state.page - 1, false); });
   $('about-button').addEventListener('click', () => openDialog('about-dialog'));
   document.querySelectorAll('[data-close-dialog]').forEach((button) => button.addEventListener('click', () => closeDialog(button.dataset.closeDialog)));
 
@@ -532,3 +887,6 @@
   tip.textContent = 'Use partes do nome ou abreviações: av, qd, cj, st.';
   refreshStatus();
 })();
+
+
+
