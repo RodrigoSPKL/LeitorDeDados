@@ -6,7 +6,7 @@ from types import MappingProxyType
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from .portal_api import (AcervoGlobalSearchBody, AcervoRecordsBody, AcervoSourcesBody,
-                         ExportBody, LoginBody, PersonBody, SearchBody)
+                         ExportBody, LoginBody, PersonBody, ResultsExportBody, SearchBody)
 
 
 class EmptyBody(BaseModel):
@@ -35,6 +35,7 @@ OPERATIONS = MappingProxyType({
     'pessoas.buscar': Operation('POST', '/api/portal/search', SearchBody),
     'pessoas.detalhes': Operation('POST', '/api/portal/person', PersonBody),
     'pessoas.exportar': Operation('POST', '/api/portal/export', ExportBody),
+    'resultados.exportar': Operation('POST', '/api/portal/results/export', ResultsExportBody),
     'fontes.status': Operation('GET', '/api/portal/acervo/status', EmptyBody),
     'fontes.listar': Operation('POST', '/api/portal/acervo/sources', AcervoSourcesBody),
     'fontes.registros': Operation('POST', '/api/portal/acervo/records', AcervoRecordsBody),

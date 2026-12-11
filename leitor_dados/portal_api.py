@@ -14,7 +14,8 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from .api import SearchBodyLimit, _secret
@@ -62,6 +63,15 @@ class ExportBody(BaseModel):
     format: Literal["xlsx", "pdf"]
     filters: Filters = Field(default_factory=Filters)
     limit: Annotated[int, Field(strict=True, ge=1, le=10000)] = 1000
+
+
+class ResultsExportBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    format: Literal["xlsx", "pdf"]
+    filters: Filters = Field(default_factory=Filters)
+    archive_query: Annotated[StrictStr, Field(max_length=256)] = ""
+    scope: Literal["search"] = "search"
+    limit: Annotated[int, Field(strict=True, ge=1, le=2**53 - 1)] | None = None
 
 
 class LoginBody(BaseModel):
@@ -270,6 +280,10 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
             result = {"state": result.get("state", "missing")}
         result["acervo"] = {"configured": request.app.state.acervo is not None}
         result["auth_required"] = not authorized
+        if authorized:
+            from .portal_result_exports import capability
+            result["exportacao_unificada"] = capability(
+                request.app.state.search is not None or request.app.state.acervo is not None)
         return result
 
     @app.post("/api/portal/session")
@@ -366,6 +380,29 @@ def create_portal_app(database=None, index=None, api_key=None, *, store=None, se
             if result is None:
                 raise HTTPException(404, "Documento não encontrado.")
             return result
+
+    @app.post("/api/portal/results/export")
+    def export_results(body: ResultsExportBody, request: Request):
+        if not valid_session(request):
+            raise HTTPException(401, "Entre com sua chave de acesso para exportar.")
+        from .portal_result_exports import build_export, file_chunks
+        with query_slot(export=True):
+            try:
+                output, summary = build_export(
+                    request.app.state.search, request.app.state.acervo,
+                    body.filters.model_dump(), format=body.format,
+                    archive_text=body.archive_query, limit=body.limit)
+            except Exception as error:
+                raise _failure(error) from None
+        content_type = "application/pdf" if body.format == "pdf" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        return StreamingResponse(file_chunks(output), media_type=content_type,
+                                 background=BackgroundTask(output.close), headers={
+            "Content-Disposition": f'attachment; filename="Resultados-unificados.{body.format}"',
+            "X-Exported-Records": str(summary["registros"]),
+            "X-Exported-People": str(summary["pessoas"]),
+            "X-Exported-Archive": str(summary["acervo"]),
+            "X-Export-Coverage": "partial" if summary["coverage_partial"] else "available",
+        })
 
     @app.post("/api/portal/export")
     def export(body: ExportBody, database=Depends(authenticated)):

@@ -954,7 +954,7 @@
     const requested = /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) && Number(raw) >= 1 ? Number(raw) : null;
     // Quando o usuário pede todos, não confundir a página exibida com o total
     // da pesquisa. Se todas as respostas já estiverem completas, exportar localmente.
-    const remote = all.checked ? partial || warning : requested !== null && requested > total && (partial || warning);
+    const remote = Boolean(capability) || (all.checked ? partial || warning : requested !== null && requested > total && (partial || warning));
     const limit = all.checked ? (remote ? null : total) : requested === null ? null :
       remote ? (totals.exact === null ? requested : Math.min(requested, totals.exact)) : Math.min(requested, total);
     const valid = all.checked ? (remote ? Boolean(capability?.allowAll) : total > 0) :
@@ -1309,7 +1309,7 @@
     if (!canExportResults()) return;
     $('export-error').hidden = true;
     const {quantity, all} = ensureExportQuantityControls();
-    all.checked = false;
+    all.checked = true;
     quantity.value = String(Math.max(1, state.people.length + (archive.job?.records.length || 0)));
     exportSettings();
     openDialog('export-dialog');

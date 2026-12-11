@@ -10,9 +10,11 @@ import hmac
 import json
 import re
 import secrets
+from tempfile import TemporaryFile
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 
 from .portal_api import COOKIE, PORTAL_HEADERS, PortalBodyLimit, create_portal_app
 from .portal_api_helper import decode_call
@@ -94,6 +96,7 @@ def create_portal_gateway(*, api_key, integration_key, **options):
         scope.update(path=path, raw_path=path.encode(), root_path='', method=method,
                      query_string=b'', headers=headers)
         consumed, start, chunks = False, None, []
+        spool = TemporaryFile('w+b') if path == API_PREFIX + '/results/export' else None
 
         async def receive():
             nonlocal consumed
@@ -107,17 +110,32 @@ def create_portal_gateway(*, api_key, integration_key, **options):
             if message['type'] == 'http.response.start':
                 start = message
             elif message['type'] == 'http.response.body':
-                chunks.append(message.get('body', b''))
+                if spool is not None:
+                    spool.write(message.get('body', b''))
+                else:
+                    chunks.append(message.get('body', b''))
 
         try:
             await internal(scope, receive, send)
         except Exception:
+            if spool is not None:
+                spool.close()
             return JSONResponse({'detail': 'Serviço de consulta indisponível.'},
                                 status_code=503, headers=PORTAL_HEADERS)
         if start is None:
+            if spool is not None:
+                spool.close()
             return JSONResponse({'detail': 'Resposta de consulta indisponível.'},
                                 status_code=503, headers=PORTAL_HEADERS)
-        response = Response(content=b''.join(chunks), status_code=start['status'])
+        if spool is not None:
+            from .portal_result_exports import file_chunks
+            size = spool.tell()
+            spool.seek(0)
+            response = StreamingResponse(file_chunks(spool), status_code=start['status'],
+                                         background=BackgroundTask(spool.close),
+                                         headers={'Content-Length': str(size)})
+        else:
+            response = Response(content=b''.join(chunks), status_code=start['status'])
         skip = {b'connection', b'transfer-encoding', b'content-length', b'date', b'server'}
         for key, value in start.get('headers', []):
             if key.lower() in skip:
@@ -130,6 +148,8 @@ def create_portal_gateway(*, api_key, integration_key, **options):
                 original = jar[COOKIE]
                 token = original.value
                 if token and not _TOKEN.fullmatch(token):
+                    if spool is not None:
+                        spool.close()
                     return JSONResponse({'detail': 'Sessão de consulta indisponível.'},
                                         status_code=503, headers=PORTAL_HEADERS)
                 result = SimpleCookie()
